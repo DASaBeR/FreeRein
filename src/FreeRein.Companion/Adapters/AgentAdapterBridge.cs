@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+using FreeRein.Companion.Connectivity;
 using FreeRein.Connectivity;
 using FreeRein.Connectivity.Protocol;
 using FreeRein.Connectivity.Transport;
@@ -98,11 +99,12 @@ public sealed class AgentAdapterRegistry
 /// </summary>
 public static class AgentAdapterMessageWiring
 {
-    /// <summary>Registers typed handlers for <c>agent.*</c>, <c>permission.decision</c>, <c>project.list</c>, and <c>session.read</c>.</summary>
+    /// <summary>Registers typed handlers for <c>agent.*</c>, <c>permission.decision</c>, <c>project.list</c>, <c>session.read</c>, and reliability messages (<c>credit</c>, <c>ack</c>, <c>resume</c>).</summary>
     public static void RegisterHandlers(
         MessageRouter router,
         AgentAdapterRegistry registry,
-        PermissionRequestTracker permissionTracker)
+        PermissionRequestTracker permissionTracker,
+        PeerStreamBridge? streamBridge = null)
     {
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(registry);
@@ -112,7 +114,42 @@ public static class AgentAdapterMessageWiring
         router.Register("project.list", (_, _, _) => ValueTask.FromResult(RouteOutcome.Handled));
         router.Register("session.read", (_, _, _) => ValueTask.FromResult(RouteOutcome.Handled));
 
-        router.Register("agent.start", async (_, message, ct) =>
+        router.Register("credit", async (peerDeviceId, message, ct) =>
+        {
+            if (streamBridge is not null &&
+                message.Body.TryGetProperty("stream", out JsonElement sEl) && sEl.ValueKind == JsonValueKind.String &&
+                message.Body.TryGetProperty("bytes", out JsonElement bEl) && bEl.TryGetInt64(out long bytes) &&
+                bytes > 0)
+            {
+                await streamBridge.HandleCreditAsync(peerDeviceId, sEl.GetString()!, bytes, ct).ConfigureAwait(false);
+            }
+
+            return RouteOutcome.Handled;
+        });
+
+        router.Register("ack", (peerDeviceId, message, _) =>
+        {
+            if (streamBridge is not null &&
+                message.Body.TryGetProperty("upTo", out JsonElement uEl) && uEl.TryGetUInt64(out ulong upTo))
+            {
+                streamBridge.HandleAck(peerDeviceId, upTo);
+            }
+
+            return ValueTask.FromResult(RouteOutcome.Handled);
+        });
+
+        router.Register("resume", async (peerDeviceId, message, ct) =>
+        {
+            if (streamBridge is not null &&
+                message.Body.TryGetProperty("lastSeqReceived", out JsonElement lEl) && lEl.TryGetUInt64(out ulong lastSeq))
+            {
+                await streamBridge.HandleResumeAsync(peerDeviceId, lastSeq, message.Corr, ct).ConfigureAwait(false);
+            }
+
+            return RouteOutcome.Handled;
+        });
+
+        router.Register("agent.start", async (peerDeviceId, message, ct) =>
         {
             string agent = message.Body.GetProperty("agent").GetString()!;
             string projectId = message.Body.GetProperty("projectId").GetString()!;
@@ -134,7 +171,9 @@ public static class AgentAdapterMessageWiring
                 }
             }
 
-            AgentSessionInfo started = await adapter.StartSessionAsync(projectId, opts, ct).ConfigureAwait(false);
+            AgentSessionInfo started = adapter is LiveProcessAgentAdapter liveAdapter
+                ? await liveAdapter.StartSessionForPeerAsync(peerDeviceId, projectId, opts, ct).ConfigureAwait(false)
+                : await adapter.StartSessionAsync(projectId, opts, ct).ConfigureAwait(false);
             registry.TrackSession(started);
             return RouteOutcome.Handled;
         });

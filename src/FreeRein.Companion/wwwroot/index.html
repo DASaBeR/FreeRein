@@ -16,24 +16,46 @@
     table { width:100%; border-collapse:collapse; font-size:12px; }
     th, td { text-align:left; padding:6px 8px; border-bottom:1px solid #334155; }
     th { color:var(--muted); font-weight:600; }
-    button { background:var(--accent); color:#0f172a; border:none; border-radius:6px; padding:6px 12px; font-weight:600; cursor:pointer; }
+    button { background:var(--accent); color:#0f172a; border:none; border-radius:6px; padding:6px 12px; font-weight:600; cursor:pointer; margin-right:6px; }
     button.danger { background:var(--err); color:#fff; }
+    button.secondary { background:#334155; color:var(--text); }
     input[type=text] { background:#0f172a; color:var(--text); border:1px solid #475569; border-radius:6px; padding:6px 8px; width:100%; margin-bottom:8px; }
     label { display:block; font-size:12px; margin:4px 0; }
     .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; background:#334155; }
     .pill.ok { background:rgba(34,197,94,.2); color:var(--ok); }
+    .pill.warn { background:rgba(245,158,11,.2); color:var(--warn); }
     .pill.err { background:rgba(239,68,68,.2); color:var(--err); }
+    .sas-box { border:1px solid var(--warn); background:rgba(245,158,11,.1); border-radius:8px; padding:12px; margin:8px 0; }
+    .sas-code { font-size:28px; font-weight:700; letter-spacing:4px; color:var(--warn); margin:4px 0; }
+    #qrBox { margin-top:12px; }
     code { font-size:11px; color:#cbd5e1; word-break:break-all; }
   </style>
 </head>
 <body>
   <h1>FreeRein PC Companion</h1>
-  <p class="sub">Localhost-only control plane (127.0.0.1) &middot; Pair Policies (ADR-010) &middot; Metadata-only Audit Log &middot; Diagnostics</p>
+  <p class="sub">Localhost-only control plane (127.0.0.1) &middot; DPAPI Keys &amp; Pairs &middot; QR/SAS Pairing &middot; Pair Policies (ADR-010) &middot; Metadata-only Audit Log</p>
 
   <div class="grid">
     <section class="card">
-      <h2>Diagnostics &amp; Adapters</h2>
+      <h2>Diagnostics &amp; Firewall</h2>
       <div id="diag">Loading...</div>
+    </section>
+
+    <section class="card">
+      <h2>QR Pairing &amp; Live SAS Approval</h2>
+      <div>
+        <button onclick="startPairing()">Generate QR Code</button>
+        <button class="secondary" onclick="cancelPairing()">Cancel</button>
+        <section class="card">
+      <h2>Project Registry (Allowed Local Paths)</h2>
+      <input id="projId" type="text" placeholder="Project ID (e.g. freerein-core)" />
+      <input id="projPath" type="text" placeholder="Local directory path (e.g. D:\Programming\FreeRein)" />
+      <button onclick="saveProject()">Register Project</button>
+      <div id="projList" class="sub" style="margin-top:8px;">Loading...</div>
+    </section>
+  </div>
+      <div id="qrBox"></div>
+      <div id="sasBox"></div>
     </section>
 
     <section class="card">
@@ -48,7 +70,22 @@
       <button onclick="savePolicy()">Save Policy</button>
       <div id="polStatus" class="sub" style="margin-top:8px;"></div>
     </section>
+    <section class="card">
+      <h2>Project Registry (Allowed Local Paths)</h2>
+      <input id="projId" type="text" placeholder="Project ID (e.g. freerein-core)" />
+      <input id="projPath" type="text" placeholder="Local directory path (e.g. D:\Programming\FreeRein)" />
+      <button onclick="saveProject()">Register Project</button>
+      <div id="projList" class="sub" style="margin-top:8px;">Loading...</div>
+    </section>
   </div>
+
+  <section class="card" style="margin-top:16px;">
+    <h2>Paired Devices</h2>
+    <table>
+      <thead><tr><th>Device ID</th><th>Name</th><th>Platform</th><th>Status</th><th>Action</th></tr></thead>
+      <tbody id="pairsBody"><tr><td colspan="5">Loading...</td></tr></tbody>
+    </table>
+  </section>
 
   <section class="card" style="margin-top:16px;">
     <h2>Append-Only Audit Log (Metadata Only &mdash; Prompt Contents Never Recorded)</h2>
@@ -58,14 +95,46 @@
     </table>
   </section>
 
+  <script src="/qr.js"></script>
   <script>
     async function refresh() {
       const diag = await fetch('/api/diagnostics').then(r => r.json());
+      const fwRows = (diag.boundFirewall || []).map(b =>
+        `<p><strong>${b.endpoint}</strong> (${b.interfaceName || b.adapterKind || 'local'}): <span class="pill ${b.firewallStatus === 'Allowed' ? 'ok' : 'warn'}">${b.firewallStatus || 'Unknown'}</span> ${b.firewallSummary || ''}</p>`
+      ).join('');
       document.getElementById('diag').innerHTML =
         `<p><strong>Device ID:</strong> <code>${diag.deviceId}</code></p>` +
         `<p><strong>Fingerprint:</strong> <code>${diag.fingerprint}</code></p>` +
-        `<p><strong>Paired devices:</strong> ${diag.pairedCount} &middot; <strong>Audit segments:</strong> ${diag.auditSegments}</p>` +
-        `<p><strong>Adapters:</strong> ${(diag.adapters || []).map(a => a.displayName).join(', ')}</p>`;
+        `<p><strong>Listening:</strong> <code>${(diag.listeningEndpoints || []).join(', ') || 'none'}</code></p>` +
+        `<p><strong>Active paired devices:</strong> ${diag.pairedCount} &middot; <strong>Relay:</strong> ${diag.relayState}</p>` +
+        `<p><strong>Adapters:</strong> ${(diag.adapters || []).map(a => a.displayName).join(', ')}</p>` +
+        fwRows;
+
+      const pairs = await fetch('/api/pairs').then(r => r.json());
+      const pairsBody = document.getElementById('pairsBody');
+      if (!pairs.length) {
+        pairsBody.innerHTML = '<tr><td colspan="5" style="color:#94a3b8;">No devices paired yet.</td></tr>';
+      } else {
+        pairsBody.innerHTML = pairs.map(p => {
+          const status = p.revoked ? '<span class="pill err">Revoked</span>' : (p.connected ? '<span class="pill ok">Connected</span>' : '<span class="pill">Paired</span>');
+          const action = p.revoked ? '-' : `<button class="danger" onclick="revokePair('${p.deviceId}')">Revoke</button>`;
+          return `<tr><td><code>${p.deviceId}</code></td><td>${p.displayName}</td><td>${p.platform}</td><td>${status}</td><td>${action}</td></tr>`;
+        }).join('');
+      }
+
+      const sasList = await fetch('/api/pairing/sas').then(r => r.json());
+      document.getElementById('sasBox').innerHTML = sasList.map(s =>
+        `<div class="sas-box"><div><strong>Confirm pairing with ${s.peerDisplayName} (${s.peerPlatform})</strong></div>` +
+        `<div class="sas-code">${s.sasCode}</div>` +
+        `<div class="sub">Fingerprint: <code>${s.peerFingerprint}</code></div>` +
+        `<button onclick="resolveSas('${s.requestId}', true)">Approve</button>` +
+        `<button class="danger" onclick="resolveSas('${s.requestId}', false)">Reject</button></div>`
+      ).join('');
+
+      const projects = await fetch('/api/projects').then(r => r.json());
+      document.getElementById('projList').innerHTML = !projects.length
+        ? 'No projects registered yet.'
+        : projects.map(p => `<div><strong>${p.projectId}</strong> &rarr; <code>${p.workingDirectory}</code></div>`).join('');
 
       const audit = await fetch('/api/audit?limit=100').then(r => r.json());
       const body = document.getElementById('auditBody');
@@ -76,6 +145,37 @@
           `<tr><td>${e.timestampUtc}</td><td><code>${e.peerDeviceId}</code></td><td>${e.kind}</td><td>${e.seq}</td><td>${e.projectId || '-'}</td><td><span class="pill ${e.outcome === 1 ? 'ok' : 'err'}">${e.outcome}</span></td><td>${e.reason || '-'}</td></tr>`
         ).join('');
       }
+    }
+
+    async function startPairing() {
+      const res = await fetch('/api/pairing/start', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        document.getElementById('qrBox').innerHTML = `<p class="pill err">${data.error || 'Failed to start pairing'}</p>`;
+        return;
+      }
+      const svg = window.FreeReinQr.renderQrSvg(data.qrUri);
+      document.getElementById('qrBox').innerHTML =
+        `<div>${svg}</div><p class="sub">Scan with FreeRein Mobile &middot; expires ${data.expiresAt}</p>`;
+    }
+
+    async function cancelPairing() {
+      await fetch('/api/pairing/cancel', { method: 'POST' });
+      document.getElementById('qrBox').innerHTML = '';
+    }
+
+    async function resolveSas(requestId, approved) {
+      await fetch(`/api/pairing/sas/${encodeURIComponent(requestId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approved })
+      });
+      await refresh();
+    }
+
+    async function revokePair(deviceId) {
+      await fetch(`/api/pairs/${encodeURIComponent(deviceId)}/revoke`, { method: 'POST' });
+      await refresh();
     }
 
     async function savePolicy() {
@@ -97,8 +197,20 @@
       document.getElementById('polStatus').textContent = res.ok ? `Saved policy for ${id}.` : 'Failed to save policy.';
     }
 
+    async function saveProject() {
+      const id = document.getElementById('projId').value.trim();
+      const workingDirectory = document.getElementById('projPath').value.trim();
+      if (!id || !workingDirectory) return;
+      await fetch(`/api/projects/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workingDirectory })
+      });
+      await refresh();
+    }
+
     refresh();
+    setInterval(refresh, 2000);
   </script>
 </body>
 </html>
-

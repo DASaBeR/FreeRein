@@ -48,6 +48,16 @@ Turns [src/FreeRein.Companion](../../src/FreeRein.Companion/) from an in-memory 
 - Live loopback WebSocket test: real QR pairing (`PairingClient.PairAsync`) → UI SAS approval endpoint → `Noise_KK` reconnect → `DEVICE_REVOKED` on UI revoke.
 - Zero external network calls from `wwwroot/index.html`; QR secret never logged (`LogLevel.Trace` check).
 
+**Status (7A): done 2026-12-06.** All 242 .NET tests pass (`FreeRein.Companion.Tests` 3/3 ×3 consecutive runs; Protocol 62, Security 62, Transport 94, Relay 21, Companion 3; 0 warnings, 0 vulnerabilities).
+- **As built (7A):**
+  - `src/FreeRein.Companion/Storage/FilePairPolicyStore.cs`: atomic `policies.json` persistence.
+  - `src/FreeRein.Companion/Connectivity/PendingSasCoordinator.cs`: live SAS bridge between `CompanionSessionHost` and `GET/POST /api/pairing/sas`.
+  - `src/FreeRein.Companion/Connectivity/CompanionConnectivityService.cs`: hosted background `KestrelWebSocketListener` + `CompanionSessionHost` + optional `WindowsDnsSdAdvertiser` + read-only `NetworkDiagnostics` / `WindowsFirewallDiagnostic` + live `RevokeDeviceAsync`.
+  - `src/FreeRein.Companion/Program.cs`: wired `DpapiKeyStore` (`device.key`), `DpapiPairStore` (`pairs.dat`), `FilePairPolicyStore`, `PendingSasCoordinator`, and `CompanionConnectivityService`.
+  - `src/FreeRein.Companion/wwwroot/qr.js` & `index.html`: zero-dependency 100% local ISO/IEC 18004 QR SVG encoder (zero external CDN URLs), live QR rendering, SAS Approve/Reject cards, paired devices with 1-click Revoke, and firewall diagnostic panel.
+  - `src/FreeRein.Connectivity.Listener/CompanionSessionHost.cs`: hardened `ActiveSession` close synchronization so `HandleConnectionAsync` waits for concurrent `Revoke`/`Supersede` close-frame flush before returning to Kestrel.
+  - `tests/FreeRein.Companion.Tests/CompanionPersistenceAndLivePairingTests.cs`: restart persistence, live QR/SAS pairing, KK reconnect, live `DEVICE_REVOKED` revoke, zero-CDN check, and `LogLevel.Trace` QR/PSK redaction test.
+
 ### 7B · Real local Agent Adapters & streaming bridge
 
 **Scope:**
@@ -64,6 +74,14 @@ Turns [src/FreeRein.Companion](../../src/FreeRein.Companion/) from an in-memory 
 - Real child-process integration test (using a deterministic cross-platform echo/interactive test helper process, never requiring live AI API keys in CI): start → stream chunked UTF-8 output → credit stall & replenish → disconnect & `resume{lastSeqReceived}` replay → permission request → explicit allow/deny → stop.
 - Verify `Sec_NoShellInjection` and `Perm_NeverAutoApproved` against the live process adapter.
 - All `.NET` tests green with `0` warnings and `0` vulnerabilities.
+
+**Status (7B): done 2026-12-06 (closes Step 1 · Phase 7).** All 245 .NET tests pass (`FreeRein.Companion.Tests` 6/6 ×3 consecutive runs; Protocol 62, Security 62, Transport 94, Relay 21, Companion 6; 0 warnings, 0 vulnerabilities).
+- **As built (7B):**
+  - `src/FreeRein.Companion/Storage/ProjectRegistry.cs`: persistent atomic `projects.json` mapping shell-safe `projectId`s to local PC directories (Mobile never supplies raw filesystem paths), with `/api/projects` CRUD endpoints and dashboard UI panel.
+  - `src/FreeRein.Companion/Connectivity/PeerStreamBridge.cs`: per-peer outbound streaming bridge wiring `StreamFlowController` (interactive preemption over bulk + 256 KiB credits + coalescing/gap markers) and `ResumeRingBuffer` (2 MiB / 5 min replay + `error{RESUME_GAP}`) to attached `NoiseSecureChannel`s, plus inbound `credit`, `ack`, and `resume` handling.
+  - `src/FreeRein.Companion/Adapters/LiveProcessAgentAdapter.cs`: real child-process `IAgentAdapter` (`UseShellExecute = false`, `SafeAgentArgumentBuilder`, working directory resolved from `ProjectRegistry`, async UTF-8 stdout/stderr streaming, and structured `FREEREIN_PERM_REQ:` / `FREEREIN_PERM_DECISION:` permission forwarding through `PermissionRequestTracker` — never auto-approved).
+  - `src/FreeRein.Connectivity.Listener/CompanionSessionHost.cs`: optional `onSessionAttached` / `onSessionDetached` hooks wiring live Noise channels to `PeerStreamBridge`.
+  - `tests/FreeRein.Companion.Tests/LiveProcessStreamingTests.cs`: real child-process end-to-end streaming + permission forwarding + prompt echo over live `Noise_KK`, credit stall + interactive preemption + offline `resume` replay + `error{RESUME_GAP}`, and `ProjectRegistry` injection/persistence tests.
 
 ---
 
@@ -153,8 +171,8 @@ Closes the final two unchecked items in the [Definition of Done](connectivity-ro
 
 | Section | Depends on | Target milestone | Status |
 |---|---|---|---|
-| **7A** | Phase 6B | Persistent Windows PC Companion + live QR/SAS UI | Planned |
-| **7B** | 7A | Real child-process Agent Adapters + streaming + permission forwarding | Planned |
+| **7A** | Phase 6B | Persistent Windows PC Companion + live QR/SAS UI | **Done (2026-12-06)** |
+| **7B** | 7A | Real child-process Agent Adapters + streaming + permission forwarding | **Done (2026-12-06)** |
 | **8A** | 7A | Production Android app shell + native crypto/Keystore + TS Relay client | Planned |
 | **8B** | 7B, 8A | Production Mobile UI screens + Redmi 9T end-to-end verification | Planned |
 | **9A** | 7A, 8B | Clean Linux VM Relay deploy + full manual network matrix | Planned |

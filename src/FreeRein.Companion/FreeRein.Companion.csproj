@@ -10,8 +10,10 @@
     <ProjectReference Include="..\FreeRein.Connectivity.Abstractions\FreeRein.Connectivity.Abstractions.csproj" />
     <ProjectReference Include="..\FreeRein.Connectivity.Protocol\FreeRein.Connectivity.Protocol.csproj" />
     <ProjectReference Include="..\FreeRein.Connectivity.Security\FreeRein.Connectivity.Security.csproj" />
+    <ProjectReference Include="..\FreeRein.Connectivity.Security.Windows\FreeRein.Connectivity.Security.Windows.csproj" />
     <ProjectReference Include="..\FreeRein.Connectivity.Transport\FreeRein.Connectivity.Transport.csproj" />
     <ProjectReference Include="..\FreeRein.Connectivity.Listener\FreeRein.Connectivity.Listener.csproj" />
+    <ProjectReference Include="..\FreeRein.Connectivity.Windows\FreeRein.Connectivity.Windows.csproj" />
   </ItemGroup>
 
 </Project>

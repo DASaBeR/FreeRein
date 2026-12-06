@@ -1,17 +1,22 @@
 using System.Net;
 using FreeRein.Companion.Adapters;
+using FreeRein.Companion.Connectivity;
+using FreeRein.Companion.Storage;
 using FreeRein.Connectivity;
-using FreeRein.Connectivity.Protocol;
+using FreeRein.Connectivity.Listener;
 using FreeRein.Connectivity.Security;
+using FreeRein.Connectivity.Security.Windows;
 using FreeRein.Connectivity.Transport;
+using FreeRein.Connectivity.Windows;
 
 namespace FreeRein.Companion;
 
 /// <summary>
-/// User-session PC Companion host (roadmap 6B):
-/// serves the localhost-only (127.0.0.1) management dashboard (Pair Policy UI, Audit Log Viewer,
-/// Pairing &amp; Revocation, Diagnostics) and wires <see cref="AuthorizedMessageRouter"/> to local
-/// <see cref="IAgentAdapter"/>s.
+/// User-session PC Companion host (roadmap 6B / 7A):
+/// persists device identity and paired devices via Windows DPAPI and policies via atomic JSON,
+/// runs <see cref="CompanionConnectivityService"/> (live <see cref="KestrelWebSocketListener"/>,
+/// <see cref="CompanionSessionHost"/>, optional Windows DNS-SD, and read-only firewall diagnostics),
+/// and serves the localhost-only (<c>127.0.0.1</c>) dashboard &amp; REST API.
 /// </summary>
 public sealed class Program
 {
@@ -25,21 +30,69 @@ public sealed class Program
             kestrel.AddServerHeader = false;
             if (!ctx.HostingEnvironment.IsEnvironment("Testing"))
             {
-                int uiPort = ctx.Configuration.GetValue("FREEREIN_COMPANION:UiPort", 47322);
-                kestrel.Listen(IPAddress.Loopback, uiPort);
+                CompanionOptions opts = LoadOptions(ctx.Configuration, ctx.HostingEnvironment);
+                kestrel.Listen(IPAddress.Loopback, opts.UiPort);
             }
         });
 
-        builder.Services.AddSingleton(_ => DeviceIdentity.Generate());
-        builder.Services.AddSingleton<IPairStore, InMemoryPairStore>();
-        builder.Services.AddSingleton<IPairPolicyStore, InMemoryPairPolicyStore>();
-        builder.Services.AddSingleton<PermissionRequestTracker>();
+        builder.Services.AddSingleton(sp =>
+            LoadOptions(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHostEnvironment>()));
+
+        // Persistent device identity (Windows DPAPI CurrentUser; in-memory fallback on non-Windows).
+        builder.Services.AddSingleton<IKeyStore>(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            string keyDir = Path.Combine(opts.DataDir, "keys");
+            return OperatingSystem.IsWindows()
+                ? new DpapiKeyStore(keyDir)
+                : new InMemoryKeyStore();
+        });
+
         builder.Services.AddSingleton(sp =>
         {
-            IConfiguration cfg = sp.GetRequiredService<IConfiguration>();
-            string dataDir = cfg["FREEREIN_COMPANION:DataDir"]
-                ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FreeRein", "audit");
-            return new AppendOnlyAuditLog(new AuditLogOptions { LogDirectory = dataDir });
+            IKeyStore keyStore = sp.GetRequiredService<IKeyStore>();
+            DeviceIdentity? existing = keyStore.LoadAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult();
+            if (existing is not null)
+            {
+                return existing;
+            }
+
+            DeviceIdentity created = DeviceIdentity.Generate();
+            keyStore.SaveAsync(created, CancellationToken.None).AsTask().GetAwaiter().GetResult();
+            return created;
+        });
+
+        // Persistent pair store (Windows DPAPI integrity-protected pairs.dat).
+        builder.Services.AddSingleton<IPairStore>(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            string keyDir = Path.Combine(opts.DataDir, "keys");
+            return OperatingSystem.IsWindows()
+                ? new DpapiPairStore(keyDir)
+                : new InMemoryPairStore();
+        });
+
+        // Persistent per-pair authorization policies (atomic policies.json).
+        builder.Services.AddSingleton<IPairPolicyStore>(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            return new FilePairPolicyStore(opts.DataDir);
+        });
+
+        builder.Services.AddSingleton<PermissionRequestTracker>();
+        builder.Services.AddSingleton<PendingSasCoordinator>();
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            return new ProjectRegistry(opts.DataDir);
+        });
+        builder.Services.AddSingleton(_ => new PeerStreamBridge());
+
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            string auditDir = Path.Combine(opts.DataDir, "audit");
+            return new AppendOnlyAuditLog(new AuditLogOptions { LogDirectory = auditDir });
         });
         builder.Services.AddSingleton<IAuditLog>(sp => sp.GetRequiredService<AppendOnlyAuditLog>());
 
@@ -58,7 +111,8 @@ public sealed class Program
             AgentAdapterMessageWiring.RegisterHandlers(
                 router,
                 sp.GetRequiredService<AgentAdapterRegistry>(),
-                sp.GetRequiredService<PermissionRequestTracker>());
+                sp.GetRequiredService<PermissionRequestTracker>(),
+                sp.GetRequiredService<PeerStreamBridge>());
             return router;
         });
 
@@ -76,11 +130,28 @@ public sealed class Program
             sp.GetRequiredService<DeviceIdentity>(),
             sp.GetRequiredService<IPairStore>()));
 
+        builder.Services.AddSingleton(sp =>
+        {
+            PendingSasCoordinator sas = sp.GetRequiredService<PendingSasCoordinator>();
+            PeerStreamBridge bridge = sp.GetRequiredService<PeerStreamBridge>();
+            return new CompanionSessionHost(
+                sp.GetRequiredService<DeviceIdentity>(),
+                sp.GetRequiredService<IPairStore>(),
+                sp.GetRequiredService<QrPairingService>(),
+                sp.GetRequiredService<IMessageRouter>(),
+                sas.ConfirmSasAsync,
+                onSessionAttached: bridge.AttachChannel,
+                onSessionDetached: bridge.DetachChannel);
+        });
+
+        builder.Services.AddSingleton<CompanionConnectivityService>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<CompanionConnectivityService>());
+
         WebApplication app = builder.Build();
         app.UseDefaultFiles();
         app.UseStaticFiles();
 
-        // Loopback-only guard for management APIs.
+        // Loopback-only guard for management APIs (never exposed on LAN or WAN).
         app.Use(async (ctx, next) =>
         {
             IPAddress? remote = ctx.Connection.RemoteIpAddress;
@@ -93,23 +164,62 @@ public sealed class Program
             await next().ConfigureAwait(false);
         });
 
-        app.MapGet("/api/diagnostics", async (DeviceIdentity id, IPairStore pairs, AgentAdapterRegistry reg, AppendOnlyAuditLog audit, CancellationToken ct) =>
-            Results.Ok(new
+        app.MapGet("/api/diagnostics", async (
+            DeviceIdentity id,
+            IPairStore pairs,
+            AgentAdapterRegistry reg,
+            AppendOnlyAuditLog audit,
+            CompanionConnectivityService conn,
+            CancellationToken ct) =>
+        {
+            IReadOnlyList<PairedDeviceRecord> pairList = await pairs.ListAsync(ct).ConfigureAwait(false);
+            NetworkDiagnosticsReport? net = conn.InspectNetwork();
+            return Results.Ok(new
             {
                 deviceId = id.DeviceId,
                 fingerprint = id.Fingerprint,
-                pairedCount = (await pairs.ListAsync(ct).ConfigureAwait(false)).Count,
+                pairedCount = pairList.Count(p => !p.RevokedAt.HasValue),
+                listeningEndpoints = conn.AdvertisedEndpoints,
+                activeDeviceIds = conn.ActiveDeviceIds,
+                relayState = conn.RelayState.ToString(),
                 adapters = reg.ListAdapters().Select(a => new { a.AgentId, a.DisplayName }),
                 auditSegments = audit.SegmentCount,
-            }));
+                firewallHints = net?.Hints.Select(h => new { h.Code, h.Title, h.Message, h.SuggestedAction }),
+                boundFirewall = net?.BoundEndpoints.Select(b => new
+                {
+                    endpoint = EndpointParser.FormatShareableHostPort(b.Endpoint.Address, b.Endpoint.Port),
+                    adapterKind = b.AdapterKind?.ToString(),
+                    interfaceName = b.InterfaceName,
+                    firewallStatus = b.Firewall?.Status.ToString(),
+                    firewallSummary = b.Firewall?.UserSummary,
+                    optionA = b.Firewall?.OptionA?.AddCommandText,
+                }),
+            });
+        });
 
-        app.MapGet("/api/pairs", async (IPairStore pairs, CancellationToken ct) =>
-            Results.Ok(await pairs.ListAsync(ct).ConfigureAwait(false)));
-
-        app.MapPost("/api/pairs/{deviceId}/revoke", async (string deviceId, IPairStore pairs, IPairPolicyStore policies, CancellationToken ct) =>
+        app.MapGet("/api/pairs", async (IPairStore pairs, CompanionConnectivityService conn, CancellationToken ct) =>
         {
-            bool revoked = await pairs.RevokeAsync(deviceId, DateTimeOffset.UtcNow, ct).ConfigureAwait(false);
-            await policies.RemovePolicyAsync(deviceId, ct).ConfigureAwait(false);
+            IReadOnlyList<PairedDeviceRecord> list = await pairs.ListAsync(ct).ConfigureAwait(false);
+            HashSet<string> active = new(conn.ActiveDeviceIds, StringComparer.Ordinal);
+            return Results.Ok(list.Select(p => new
+            {
+                p.DeviceId,
+                p.Fingerprint,
+                p.DisplayName,
+                p.Platform,
+                p.PairedAt,
+                revoked = p.RevokedAt.HasValue,
+                p.RevokedAt,
+                connected = active.Contains(p.DeviceId),
+            }));
+        });
+
+        app.MapPost("/api/pairs/{deviceId}/revoke", async (
+            string deviceId,
+            CompanionConnectivityService conn,
+            CancellationToken ct) =>
+        {
+            bool revoked = await conn.RevokeDeviceAsync(deviceId, ct).ConfigureAwait(false);
             return revoked ? Results.Ok(new { deviceId, revoked = true }) : Results.NotFound();
         });
 
@@ -156,12 +266,44 @@ public sealed class Program
             return Results.Ok(all);
         });
 
-        app.MapPost("/api/pairing/start", (QrPairingService pairing) =>
+        app.MapGet("/api/projects", async (ProjectRegistry projects, CancellationToken ct) =>
+            Results.Ok(await projects.ListAsync(ct).ConfigureAwait(false)));
+
+        app.MapPut("/api/projects/{projectId}", async (string projectId, ProjectUpsertRequest req, ProjectRegistry projects, CancellationToken ct) =>
         {
             try
             {
-                ActivePairingSession session = pairing.BeginSession(lanEndpoints: ["127.0.0.1:47321"]);
-                return Results.Ok(new { session.SessionId, session.ExpiresAt, qrUri = session.QrUri });
+                RegisteredProject saved = await projects.UpsertAsync(projectId, req.WorkingDirectory, req.DisplayName, ct).ConfigureAwait(false);
+                return Results.Ok(saved);
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        app.MapDelete("/api/projects/{projectId}", async (string projectId, ProjectRegistry projects, CancellationToken ct) =>
+            await projects.RemoveAsync(projectId, ct).ConfigureAwait(false)
+                ? Results.Ok(new { projectId, removed = true })
+                : Results.NotFound());
+
+        app.MapPost("/api/pairing/start", (QrPairingService pairing, CompanionConnectivityService conn) =>
+        {
+            try
+            {
+                IReadOnlyList<string> endpoints = conn.AdvertisedEndpoints.Count > 0
+                    ? conn.AdvertisedEndpoints
+                    : ["127.0.0.1:47321"];
+                ActivePairingSession session = pairing.BeginSession(
+                    lanEndpoints: endpoints,
+                    relayUrl: conn.ConfiguredRelayUrl);
+                return Results.Ok(new
+                {
+                    session.SessionId,
+                    session.ExpiresAt,
+                    qrUri = session.QrUri,
+                    endpoints,
+                });
             }
             catch (InvalidOperationException ex)
             {
@@ -169,7 +311,34 @@ public sealed class Program
             }
         });
 
+        app.MapPost("/api/pairing/cancel", (QrPairingService pairing) =>
+        {
+            pairing.CancelActiveSession();
+            return Results.Ok(new { cancelled = true });
+        });
+
+        app.MapGet("/api/pairing/sas", (PendingSasCoordinator sas) =>
+            Results.Ok(sas.ListPending()));
+
+        app.MapPost("/api/pairing/sas/{requestId}", (string requestId, SasDecisionRequest req, PendingSasCoordinator sas) =>
+            sas.TryResolve(requestId, req.Approved)
+                ? Results.Ok(new { requestId, req.Approved })
+                : Results.NotFound());
+
         await app.RunAsync().ConfigureAwait(false);
+    }
+
+    private static CompanionOptions LoadOptions(IConfiguration configuration, IHostEnvironment env)
+    {
+        var opts = new CompanionOptions();
+        configuration.GetSection("FREEREIN_COMPANION").Bind(opts);
+        if (env.IsEnvironment("Testing") && configuration["FREEREIN_COMPANION:ListenerPort"] is null)
+        {
+            opts.ListenerPort = 0;
+            opts.EnableMdns = false;
+        }
+
+        return opts;
     }
 
     /// <summary>Request payload for updating a device's <see cref="PairPolicy"/>.</summary>
@@ -180,4 +349,10 @@ public sealed class Program
         bool MaySendPrompts,
         bool MayApprovePermissions,
         bool MayReadSessions);
+
+    /// <summary>Request payload for approving or rejecting a live pairing SAS code.</summary>
+    public sealed record SasDecisionRequest(bool Approved);
+
+    /// <summary>Request payload for registering a local PC project directory.</summary>
+    public sealed record ProjectUpsertRequest(string WorkingDirectory, string? DisplayName = null);
 }

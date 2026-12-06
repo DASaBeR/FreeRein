@@ -28,6 +28,8 @@ public sealed class CompanionSessionHost : IAsyncDisposable
     private readonly NoiseMode mode;
     private readonly FrameCodecOptions frameOptions;
     private readonly ConcurrentDictionary<string, ActiveSession> activeSessions = new(StringComparer.Ordinal);
+    private readonly Action<NoiseSecureChannel>? onSessionAttached;
+    private readonly Action<string>? onSessionDetached;
     private bool disposed;
 
     /// <summary>Creates a PC-side session host.</summary>
@@ -39,7 +41,9 @@ public sealed class CompanionSessionHost : IAsyncDisposable
         Func<SasConfirmationRequest, CancellationToken, ValueTask<bool>> confirmSasAsync,
         TimeProvider? timeProvider = null,
         NoiseMode mode = NoiseMode.Direct,
-        FrameCodecOptions? frameOptions = null)
+        FrameCodecOptions? frameOptions = null,
+        Action<NoiseSecureChannel>? onSessionAttached = null,
+        Action<string>? onSessionDetached = null)
     {
         ArgumentNullException.ThrowIfNull(localIdentity);
         ArgumentNullException.ThrowIfNull(pairStore);
@@ -55,6 +59,8 @@ public sealed class CompanionSessionHost : IAsyncDisposable
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.mode = mode;
         this.frameOptions = frameOptions ?? FrameCodecOptions.Default;
+        this.onSessionAttached = onSessionAttached;
+        this.onSessionDetached = onSessionDetached;
     }
 
     /// <summary>The device IDs that currently have an active authenticated session.</summary>
@@ -330,6 +336,8 @@ public sealed class CompanionSessionHost : IAsyncDisposable
             await previous.CloseAsync(ProtocolErrorCode.Superseded, CancellationToken.None).ConfigureAwait(false);
         }
 
+        onSessionAttached?.Invoke(channel);
+
         try
         {
             while (!cancellationToken.IsCancellationRequested && !session.IsClosed)
@@ -383,13 +391,24 @@ public sealed class CompanionSessionHost : IAsyncDisposable
         finally
         {
             // Remove only if we are still the registered session (don't remove a newer superseding session).
-            activeSessions.TryRemove(new KeyValuePair<string, ActiveSession>(peerId, session));
+            if (activeSessions.TryRemove(new KeyValuePair<string, ActiveSession>(peerId, session)))
+            {
+                onSessionDetached?.Invoke(peerId);
+            }
+
+            if (session.IsClosed)
+            {
+                // Wait for any concurrent Revoke/Supersede CloseAsync to finish flushing the WebSocket Close frame
+                // before returning from HandleConnectionAsync (which disposes the Kestrel WebSocket).
+                await session.WaitForCloseAsync().ConfigureAwait(false);
+            }
         }
     }
 
     private sealed class ActiveSession
     {
         private readonly NoiseSecureChannel channel;
+        private readonly TaskCompletionSource closeFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int closed;
 
         public ActiveSession(NoiseSecureChannel channel)
@@ -398,6 +417,8 @@ public sealed class CompanionSessionHost : IAsyncDisposable
         }
 
         public bool IsClosed => Volatile.Read(ref closed) != 0;
+
+        public Task WaitForCloseAsync() => closeFinished.Task;
 
         public async ValueTask CloseAsync(ProtocolErrorCode? reason, CancellationToken cancellationToken)
         {
@@ -411,6 +432,14 @@ public sealed class CompanionSessionHost : IAsyncDisposable
                 {
                     // Ignore close races during superseding or revocation.
                 }
+                finally
+                {
+                    closeFinished.TrySetResult();
+                }
+            }
+            else
+            {
+                await closeFinished.Task.ConfigureAwait(false);
             }
         }
     }
