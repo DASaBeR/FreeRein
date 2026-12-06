@@ -2,26 +2,16 @@
   'use strict';
 
   const state = {
-    view: 'workspace',
+    view: 'bridge',
     diag: null,
     pairs: [],
     policies: [],
     projects: [],
-    sessions: [],
-    questions: [],
-    permissions: [],
+    bridgedSessions: [],
+    bridgeProviders: [],
     sasList: [],
     audit: [],
-    selectedSessionId: null,
-    activeQuestionId: null,
-    knownQuestionIds: new Set(),
-    hasNewUnseenQuestion: false,
-    questionDrafts: new Map(), // questionId -> { selectedOptionIds: [], otherSelected: false, customText: '', submitting: false, submissionId: null, feedback: null, feedbackTone: 'info' }
-    activityEvents: [],
-    rawOutput: '',
-    showRaw: false,
-    autoScrollPinned: true,
-    pairingSession: null, // { qrUri, expiresAt, timer }
+    pairingSession: null, // { sessionId, qrUri, expiresAt, lastPoll, polling, pendingApprovals }
     onboardingDismissed: false,
   };
 
@@ -43,21 +33,6 @@
     showToast._t = setTimeout(() => el.classList.remove('visible'), 3000);
   }
 
-  function getDraft(questionId) {
-    if (!state.questionDrafts.has(questionId)) {
-      state.questionDrafts.set(questionId, {
-        selectedOptionIds: [],
-        otherSelected: false,
-        customText: '',
-        submitting: false,
-        submissionId: null,
-        feedback: null,
-        feedbackTone: 'info',
-      });
-    }
-    return state.questionDrafts.get(questionId);
-  }
-
   function formatTime(iso) {
     if (!iso) return '';
     try {
@@ -68,40 +43,22 @@
     }
   }
 
-  function renderAnsiHtml(text) {
-    const raw = String(text ?? '');
-    const regex = /\u001b\[([0-9;]*)m/g;
-    let tone = '';
-    let bold = false;
-    let last = 0;
-    let out = '';
-    for (const m of raw.matchAll(regex)) {
-      const idx = m.index ?? 0;
-      if (idx > last) {
-        const chunk = esc(raw.slice(last, idx));
-        const cls = [tone, bold ? 'ansi-bold' : ''].filter(Boolean).join(' ');
-        out += cls ? `<span class="${cls}">${chunk}</span>` : chunk;
-      }
-      const codes = (m[1] || '0').split(';').map(s => (s === '' ? 0 : parseInt(s, 10)));
-      for (const c of codes) {
-        if (c === 0) { tone = ''; bold = false; }
-        else if (c === 1) bold = true;
-        else if (c === 2 || c === 90) tone = 'ansi-muted';
-        else if (c === 31 || c === 91) tone = 'ansi-red';
-        else if (c === 32 || c === 92) tone = 'ansi-green';
-        else if (c === 33 || c === 93) tone = 'ansi-amber';
-        else if (c === 35 || c === 95) tone = 'ansi-lilac';
-        else if (c === 34 || c === 36 || c === 94 || c === 96) tone = 'ansi-cyan';
-        else if (c === 39) tone = '';
-      }
-      last = idx + m[0].length;
+  function formatRelativeTime(iso) {
+    if (!iso) return '—';
+    try {
+      const ms = Date.now() - new Date(iso).getTime();
+      if (!Number.isFinite(ms) || ms < 0) return 'just now';
+      const sec = Math.floor(ms / 1000);
+      if (sec < 10) return 'just now';
+      if (sec < 60) return `${sec}s ago`;
+      const min = Math.floor(sec / 60);
+      if (min < 60) return `${min}m ago`;
+      const hr = Math.floor(min / 60);
+      if (hr < 24) return `${hr}h ago`;
+      return new Date(iso).toLocaleDateString();
+    } catch {
+      return '—';
     }
-    if (last < raw.length) {
-      const chunk = esc(raw.slice(last));
-      const cls = [tone, bold ? 'ansi-bold' : ''].filter(Boolean).join(' ');
-      out += cls ? `<span class="${cls}">${chunk}</span>` : chunk;
-    }
-    return out;
   }
 
   function switchView(view) {
@@ -133,14 +90,13 @@
   }
 
   async function refreshAll() {
-    const [diagR, pairsR, polR, projR, sessR, qR, permR, sasR, auditR] = await Promise.all([
+    const [diagR, pairsR, polR, projR, bridgeSessR, bridgeProvR, sasR, auditR] = await Promise.all([
       fetchJson('/api/diagnostics'),
       fetchJson('/api/pairs'),
       fetchJson('/api/policies'),
       fetchJson('/api/projects'),
-      fetchJson('/api/sessions'),
-      fetchJson('/api/questions'),
-      fetchJson('/api/permissions'),
+      fetchJson('/api/bridge/sessions'),
+      fetchJson('/api/bridge/providers'),
       fetchJson('/api/pairing/sas'),
       fetchJson('/api/audit?limit=80'),
     ]);
@@ -149,50 +105,17 @@
     if (pairsR.ok) state.pairs = pairsR.data || [];
     if (polR.ok) state.policies = polR.data || [];
     if (projR.ok) state.projects = projR.data || [];
-    if (sessR.ok) state.sessions = sessR.data || [];
-    if (permR.ok) state.permissions = permR.data || [];
+    if (bridgeSessR.ok) state.bridgedSessions = bridgeSessR.data || [];
+    if (bridgeProvR.ok) state.bridgeProviders = bridgeProvR.data || [];
     if (sasR.ok) state.sasList = sasR.data || [];
     if (auditR.ok) state.audit = auditR.data || [];
 
-    if (qR.ok) {
-      const nextQs = qR.data || [];
-      for (const q of nextQs) {
-        if (!state.knownQuestionIds.has(q.questionId)) {
-          state.knownQuestionIds.add(q.questionId);
-          if (state.activeQuestionId !== null && q.status === 'pending') {
-            state.hasNewUnseenQuestion = true;
-          }
-        }
-      }
-      state.questions = nextQs;
-    }
-
-    if (!state.selectedSessionId && state.sessions.length > 0) {
-      state.selectedSessionId = state.sessions[0].sessionId;
-    } else if (state.selectedSessionId && !state.sessions.some(s => s.sessionId === state.selectedSessionId)) {
-      state.selectedSessionId = state.sessions.length > 0 ? state.sessions[0].sessionId : null;
-    }
-
-    if (state.selectedSessionId) {
-      const actR = await fetchJson(`/api/sessions/${encodeURIComponent(state.selectedSessionId)}/activity`);
-      if (actR.ok && actR.data) {
-        state.activityEvents = actR.data.events || [];
-        state.rawOutput = actR.data.rawOutput || '';
-      }
-    } else {
-      state.activityEvents = [];
-      state.rawOutput = '';
-    }
-
     renderTopBar();
     renderOnboarding();
-    renderSessions();
-    renderQuestions();
-    renderPermissions();
-    renderActivity();
+    renderBridgedSessions();
     renderDevicesAndPolicy();
+    renderProjectsAndProviders();
     renderConnectivity();
-    renderProjectsAndAgents();
     renderAudit();
   }
 
@@ -202,7 +125,7 @@
 
     const sub = document.getElementById('hostSubtitle');
     if (sub && diag.hostName) {
-      sub.textContent = `Running on ${diag.hostName} · Self-hosted & end-to-end encrypted`;
+      sub.textContent = `Bridge on ${diag.hostName} · Self-hosted & end-to-end encrypted`;
     }
 
     const connPill = document.getElementById('topConnPill');
@@ -219,16 +142,21 @@
       devPill.textContent = connectedCount === 1 ? '1 phone connected' : `${connectedCount} phones connected`;
     }
 
-    const pendingQCount = state.questions.filter(q => q.status === 'pending').length;
-    const qPill = document.getElementById('topQuestionsPill');
-    const navQ = document.getElementById('navQBadge');
-    if (qPill) {
-      qPill.style.display = pendingQCount > 0 ? 'inline-flex' : 'none';
-      qPill.textContent = pendingQCount === 1 ? '1 question waiting' : `${pendingQCount} questions waiting`;
+    const approvedSessions = state.bridgedSessions.filter(s => Boolean(s.projectId));
+    const mirroredNow = state.bridgedSessions.filter(s => (s.subscribedPeerCount || 0) > 0).length;
+
+    const mirPill = document.getElementById('topMirroredPill');
+    if (mirPill) {
+      mirPill.className = `pill ${mirroredNow > 0 ? 'jade' : ''}`;
+      mirPill.textContent = mirroredNow > 0
+        ? `${mirroredNow} mirrored live`
+        : `${approvedSessions.length} session${approvedSessions.length === 1 ? '' : 's'} bridged`;
     }
-    if (navQ) {
-      navQ.style.display = pendingQCount > 0 ? 'inline-flex' : 'none';
-      navQ.textContent = String(pendingQCount);
+
+    const navMirror = document.getElementById('navMirrorBadge');
+    if (navMirror) {
+      navMirror.style.display = mirroredNow > 0 ? 'inline-flex' : 'none';
+      navMirror.textContent = String(mirroredNow);
     }
 
     const navSas = document.getElementById('navSasBadge');
@@ -244,10 +172,9 @@
 
     const hasWorkspace = state.projects.length > 0;
     const hasPaired = state.pairs.some(p => !p.revoked);
-    const hasPolicy = state.policies.length > 0;
-    const hasSession = state.sessions.length > 0;
+    const hasPolicy = state.policies.some(p => (p.allowedProjects || []).length > 0);
 
-    if (state.onboardingDismissed || (hasWorkspace && hasPaired && hasPolicy && hasSession)) {
+    if (state.onboardingDismissed || (hasWorkspace && hasPaired && hasPolicy)) {
       card.style.display = 'none';
       return;
     }
@@ -256,27 +183,25 @@
     const steps = [
       {
         done: hasWorkspace,
-        title: '1. Add a workspace folder',
-        desc: hasWorkspace ? `${state.projects.length} folder(s) approved.` : 'Choose which project folder your agent can work in.',
+        title: '1. Approve a project folder',
+        desc: hasWorkspace
+          ? `${state.projects.length} folder(s) approved for mobile mirroring.`
+          : 'Pick the workspace folder (e.g. FreeRein) whose Antigravity chats you want on your phone.',
         action: hasWorkspace ? '' : `<button class="btn btn-secondary btn-sm" onclick="switchView('projects')">Add Folder</button>`,
       },
       {
         done: hasPaired,
         title: '2. Pair your phone',
-        desc: hasPaired ? 'Phone paired securely.' : 'Scan a 2-minute QR code and match the 6-digit code.',
+        desc: hasPaired ? 'Phone paired securely.' : 'Scan a one-time QR code and verify the 6-digit code.',
         action: hasPaired ? '' : `<button class="btn btn-secondary btn-sm" onclick="switchView('devices')">Pair Phone</button>`,
       },
       {
         done: hasPolicy,
-        title: '3. Approve phone access',
-        desc: hasPolicy ? 'Access permissions saved.' : 'Pick which workspaces your paired phone can control.',
-        action: !hasPolicy && hasPaired ? `<button class="btn btn-secondary btn-sm" onclick="switchView('devices')">Grant Access</button>` : '',
-      },
-      {
-        done: hasSession,
-        title: '4. Start or try a demo',
-        desc: hasSession ? 'Active session ready.' : 'Launch an agent or run the local interactive walkthrough.',
-        action: hasSession ? '' : `<button class="btn btn-sm" onclick="startGuidedDemo()">Run Demo</button>`,
+        title: '3. Grant folder access',
+        desc: hasPolicy
+          ? 'Phone can mirror & continue chats in approved folders.'
+          : 'Select which approved folders your paired phone may access, then open FreeRein on mobile.',
+        action: !hasPolicy && hasPaired ? `<button class="btn btn-sm" onclick="switchView('devices')">Set Access</button>` : '',
       },
     ];
 
@@ -289,644 +214,192 @@
     `).join('');
   }
 
-  function renderSessions() {
-    const listEl = document.getElementById('sessionList');
-    const countPill = document.getElementById('sessionCountPill');
-    const search = (document.getElementById('sessionSearchInput')?.value || '').trim().toLowerCase();
-    if (!listEl) return;
+  /* ---------------- BRIDGED SESSIONS (READ-ONLY) ---------------- */
 
-    const filtered = state.sessions.filter(s => {
-      if (!search) return true;
-      return `${s.title} ${s.agentDisplayName || s.agent} ${s.projectId} ${s.state}`.toLowerCase().includes(search);
+  function syncBridgeFilterOptions() {
+    const projSel = document.getElementById('bridgeFilterProject');
+    if (projSel) {
+      const sig = state.projects.map(p => `${p.projectId}:${p.displayName || ''}`).join('|');
+      if (projSel.dataset.sig !== sig) {
+        const prev = projSel.value || 'all';
+        projSel.dataset.sig = sig;
+        const opts = [
+          `<option value="all">All approved folders</option>`,
+          ...state.projects.map(p => `<option value="${esc(p.projectId)}">${esc(p.displayName || p.projectId)} (${esc(p.projectId)})</option>`),
+          `<option value="unassigned">Unassigned PC chats</option>`,
+          `<option value="everything">All discovered (incl. unassigned)</option>`,
+        ];
+        projSel.innerHTML = opts.join('');
+        if (Array.from(projSel.options).some(o => o.value === prev)) {
+          projSel.value = prev;
+        }
+      }
+    }
+
+    const provSel = document.getElementById('bridgeFilterProvider');
+    if (provSel) {
+      const sig = state.bridgeProviders.map(p => p.providerId).join('|');
+      if (provSel.dataset.sig !== sig) {
+        const prev = provSel.value || 'all';
+        provSel.dataset.sig = sig;
+        provSel.innerHTML = `<option value="all">All agents</option>` + state.bridgeProviders.map(p =>
+          `<option value="${esc(p.providerId)}">${esc(p.displayName)}</option>`
+        ).join('');
+        if (Array.from(provSel.options).some(o => o.value === prev)) {
+          provSel.value = prev;
+        }
+      }
+    }
+  }
+
+  function renderBridgedSessions() {
+    syncBridgeFilterOptions();
+
+    const approved = state.bridgedSessions.filter(s => Boolean(s.projectId));
+    const unassigned = state.bridgedSessions.filter(s => !s.projectId);
+    const mirrored = state.bridgedSessions.filter(s => (s.subscribedPeerCount || 0) > 0);
+    const activeProviders = state.bridgeProviders.filter(p => p.isAvailable);
+
+    const kpiMir = document.getElementById('kpiMirrored');
+    const kpiMirSub = document.getElementById('kpiMirroredSub');
+    const kpiSess = document.getElementById('kpiSessions');
+    const kpiSessSub = document.getElementById('kpiSessionsSub');
+    const kpiProv = document.getElementById('kpiProviders');
+    const kpiProvSub = document.getElementById('kpiProvidersSub');
+
+    if (kpiMir) kpiMir.textContent = String(mirrored.length);
+    if (kpiMirSub) {
+      kpiMirSub.textContent = mirrored.length > 0
+        ? `Live transcript streaming to paired phone${mirrored.length > 1 ? 's' : ''}`
+        : 'Open any session on your phone to mirror live';
+    }
+    if (kpiSess) kpiSess.textContent = String(approved.length);
+    if (kpiSessSub) {
+      kpiSessSub.textContent = unassigned.length > 0
+        ? `${approved.length} in approved folders · ${unassigned.length} unassigned on PC`
+        : 'Mapped to approved workspace folders';
+    }
+    if (kpiProv) kpiProv.textContent = String(activeProviders.length);
+    if (kpiProvSub) {
+      kpiProvSub.textContent = activeProviders.length > 0
+        ? activeProviders.map(p => p.displayName).join(', ')
+        : 'No local agent detected yet';
+    }
+
+    const tbody = document.getElementById('bridgedSessionsBody');
+    const countPill = document.getElementById('bridgeCountPill');
+    if (!tbody) return;
+
+    const projFilter = document.getElementById('bridgeFilterProject')?.value || 'all';
+    const provFilter = document.getElementById('bridgeFilterProvider')?.value || 'all';
+    const search = (document.getElementById('bridgeSearchInput')?.value || '').trim().toLowerCase();
+
+    const filtered = state.bridgedSessions.filter(s => {
+      if (projFilter === 'all' && !s.projectId) return false;
+      if (projFilter === 'unassigned' && s.projectId) return false;
+      if (!['all', 'unassigned', 'everything'].includes(projFilter) && s.projectId !== projFilter) return false;
+      if (provFilter !== 'all' && s.providerId !== provFilter) return false;
+      if (search) {
+        const hay = `${s.title} ${s.sessionId} ${s.providerDisplayName} ${s.projectId || ''}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
     });
 
-    if (countPill) countPill.textContent = String(state.sessions.length);
+    if (countPill) {
+      countPill.textContent = `${filtered.length} session${filtered.length === 1 ? '' : 's'}`;
+    }
 
     if (filtered.length === 0) {
-      listEl.innerHTML = `<div class="empty-box" style="padding:18px 12px;">
-        <div style="font-weight:700;color:var(--text-primary);margin-bottom:4px;">${state.sessions.length === 0 ? 'No agent sessions yet' : 'No matching sessions'}</div>
-        <div class="muted" style="margin-bottom:10px;">Start a real coding agent or try the safe Interactive Demo.</div>
-        <button class="btn btn-sm" onclick="startGuidedDemo()">Try Interactive Demo</button>
-      </div>`;
-    } else {
-      listEl.innerHTML = filtered.map(s => {
-        const selected = s.sessionId === state.selectedSessionId;
-        const statusInfo = mapSessionState(s.state, s.pendingQuestionCount || 0);
-        return `<button class="session-item ${selected ? 'selected' : ''}" role="listitem" onclick="selectSession('${esc(s.sessionId)}')">
-          <div class="session-item-top">
-            <span class="session-item-title">${esc(s.title || s.sessionId)}</span>
-            <span class="pill ${statusInfo.tone}">${esc(statusInfo.label)}</span>
-          </div>
-          <div class="muted" style="font-size:12px;">${esc(s.agentDisplayName || s.agent)} &middot; ${esc(s.projectId)}</div>
-          ${s.pendingQuestionCount > 0 ? `<div style="margin-top:2px;"><span class="pill coral">${s.pendingQuestionCount} question${s.pendingQuestionCount > 1 ? 's' : ''} waiting</span></div>` : ''}
-        </button>`;
-      }).join('');
-    }
-
-    const active = state.sessions.find(s => s.sessionId === state.selectedSessionId);
-    const titleEl = document.getElementById('activeSessionTitle');
-    const metaEl = document.getElementById('activeSessionMeta');
-    const pillEl = document.getElementById('activeSessionStatusPill');
-    const actionsEl = document.getElementById('activeSessionActions');
-    const composerInput = document.getElementById('composerInput');
-    const composerSend = document.getElementById('composerSendBtn');
-    const stopBtn = document.getElementById('stopSessionBtn');
-
-    if (active) {
-      const statusInfo = mapSessionState(active.state, active.pendingQuestionCount || 0);
-      titleEl.textContent = active.title || active.sessionId;
-      metaEl.textContent = `${active.agentDisplayName || active.agent} · Workspace: ${active.projectId} · Started ${formatTime(active.startedAtUtc)}`;
-      pillEl.className = `pill ${statusInfo.tone}`;
-      pillEl.textContent = statusInfo.label;
-      actionsEl.style.display = 'flex';
-      const activeAlive = active.state !== 'exited' && active.state !== 'crashed';
-      composerInput.disabled = !activeAlive;
-      composerSend.disabled = !activeAlive;
-      stopBtn.disabled = !activeAlive;
-    } else {
-      titleEl.textContent = 'No session selected';
-      metaEl.textContent = 'Start a coding agent or click "Try Interactive Demo" to explore.';
-      pillEl.className = 'pill';
-      pillEl.textContent = 'Idle';
-      actionsEl.style.display = 'none';
-      composerInput.disabled = true;
-      composerSend.disabled = true;
-    }
-  }
-
-  function mapSessionState(raw, pendingQ) {
-    if (raw === 'exited' || raw === 'completed') return { label: 'Completed', tone: '' };
-    if (raw === 'crashed' || raw === 'failed') return { label: 'Failed', tone: 'error' };
-    if (raw === 'waiting_for_input' || pendingQ > 0) return { label: 'Waiting for you', tone: 'coral' };
-    return { label: 'Running', tone: 'success' };
-  }
-
-  function selectSession(sessionId) {
-    state.selectedSessionId = sessionId;
-    state.autoScrollPinned = true;
-    refreshAll();
-  }
-
-  /* ---------------- DEDICATED AGENT QUESTION TABS ---------------- */
-
-  function getSessionQuestions() {
-    if (!state.selectedSessionId) return state.questions;
-    return state.questions.filter(q => q.sessionId === state.selectedSessionId);
-  }
-
-  function renderQuestions() {
-    const card = document.getElementById('questionsCard');
-    const tablist = document.getElementById('questionTablist');
-    const panel = document.getElementById('questionTabpanel');
-    const badge = document.getElementById('pendingQuestionsBadge');
-    const notice = document.getElementById('newQuestionNotice');
-    const nextBtn = document.getElementById('nextPendingBtn');
-    if (!card || !tablist || !panel) return;
-
-    const scoped = getSessionQuestions();
-    if (scoped.length === 0) {
-      card.style.display = 'none';
-      return;
-    }
-
-    card.style.display = 'block';
-    const pending = scoped.filter(q => q.status === 'pending');
-    badge.textContent = pending.length === 0 ? 'All answered' : `${pending.length} pending`;
-    badge.className = `pill ${pending.length > 0 ? 'coral' : 'success'}`;
-    notice.style.display = state.hasNewUnseenQuestion ? 'inline-flex' : 'none';
-    nextBtn.style.display = pending.length > 1 ? 'inline-flex' : 'none';
-
-    // Never disrupt active tab if it still exists in scoped questions!
-    if (!state.activeQuestionId || !scoped.some(q => q.questionId === state.activeQuestionId)) {
-      state.activeQuestionId = (pending[0] || scoped[0]).questionId;
-    }
-
-    tablist.innerHTML = scoped.map((q, idx) => {
-      const isSelected = q.questionId === state.activeQuestionId;
-      const statusText = q.status === 'pending' ? 'pending' : q.status;
-      return `<button
-        type="button"
-        class="q-tab"
-        role="tab"
-        id="qtab-${esc(q.questionId)}"
-        aria-selected="${isSelected ? 'true' : 'false'}"
-        aria-controls="questionTabpanel"
-        tabindex="${isSelected ? '0' : '-1'}"
-        data-qid="${esc(q.questionId)}"
-        data-index="${idx}"
-        onclick="selectQuestionTab('${esc(q.questionId)}')"
-        onkeydown="onQuestionTabKeyDown(event, ${idx})">
-        <span class="q-dot ${esc(statusText)}" aria-hidden="true"></span>
-        <span>${esc(q.tabLabel)}</span>
-        <span class="sr-only">(${esc(statusText)})</span>
-      </button>`;
-    }).join('');
-
-    const activeQ = scoped.find(q => q.questionId === state.activeQuestionId) || scoped[0];
-    panel.setAttribute('aria-labelledby', `qtab-${activeQ.questionId}`);
-    renderQuestionBody(panel, activeQ);
-  }
-
-  function renderQuestionBody(panel, q) {
-    const draft = getDraft(q.questionId);
-    const isPending = q.status === 'pending';
-
-    // Preserve active textarea focus/selection if user is typing in the exact same question!
-    const activeEl = document.activeElement;
-    const isTypingInThisQuestion = activeEl && activeEl.id === `q-custom-${q.questionId}`;
-    if (isTypingInThisQuestion) {
-      return;
-    }
-
-    let inputHtml = '';
-    if (q.inputMode === 'text') {
-      inputHtml = `
-        <div class="field" style="margin-top:12px;">
-          <label for="q-custom-${esc(q.questionId)}">Your answer</label>
-          <textarea
-            class="textarea"
-            id="q-custom-${esc(q.questionId)}"
-            placeholder="${esc(q.otherPlaceholder || 'Type your answer…')}"
-            ${!isPending || draft.submitting ? 'disabled' : ''}
-            oninput="onQuestionCustomInput('${esc(q.questionId)}', this.value)">${esc(draft.customText)}</textarea>
-        </div>`;
-    } else {
-      const inputType = q.inputMode === 'multiple' ? 'checkbox' : 'radio';
-      const groupRole = q.inputMode === 'multiple' ? 'group' : 'radiogroup';
-      const optionsHtml = (q.options || []).map(opt => {
-        const checked = draft.selectedOptionIds.includes(opt.id);
-        return `
-          <label class="q-option ${opt.isRecommended ? 'recommended' : ''} ${checked ? 'selected' : ''}">
-            <input
-              type="${inputType}"
-              name="qgroup-${esc(q.questionId)}"
-              value="${esc(opt.id)}"
-              ${checked ? 'checked' : ''}
-              ${!isPending || draft.submitting ? 'disabled' : ''}
-              onchange="onQuestionOptionToggle('${esc(q.questionId)}', '${esc(opt.id)}')" />
-            <div class="q-option-main">
-              <div class="q-option-head">
-                <span>${esc(opt.label)}</span>
-                ${opt.isRecommended ? '<span class="pill jade">Recommended</span>' : ''}
-              </div>
-              ${opt.description ? `<div class="q-option-desc">${esc(opt.description)}</div>` : ''}
-            </div>
-          </label>`;
-      }).join('');
-
-      let otherHtml = '';
-      if (q.allowOther) {
-        otherHtml = `
-          <div class="q-option ${draft.otherSelected ? 'selected' : ''}" style="flex-direction:column;">
-            <label style="display:flex;align-items:flex-start;gap:10px;width:100%;cursor:pointer;">
-              <input
-                type="${inputType}"
-                name="qgroup-${esc(q.questionId)}"
-                value="__other__"
-                ${draft.otherSelected ? 'checked' : ''}
-                ${!isPending || draft.submitting ? 'disabled' : ''}
-                onchange="onQuestionOtherToggle('${esc(q.questionId)}')" />
-              <div class="q-option-main">
-                <div class="q-option-head">${esc(q.otherLabel || 'Other…')}</div>
-                <div class="q-option-desc">Provide your own custom answer</div>
-              </div>
-            </label>
-            ${draft.otherSelected ? `
-              <div class="q-other-box" style="width:100%;">
-                <label for="q-custom-${esc(q.questionId)}" class="sr-only">Custom answer</label>
-                <textarea
-                  class="textarea"
-                  id="q-custom-${esc(q.questionId)}"
-                  placeholder="${esc(q.otherPlaceholder || 'Enter your custom answer…')}"
-                  ${!isPending || draft.submitting ? 'disabled' : ''}
-                  oninput="onQuestionCustomInput('${esc(q.questionId)}', this.value)">${esc(draft.customText)}</textarea>
-              </div>` : ''}
-          </div>`;
+      let emptyTitle = 'No bridged sessions found for this filter';
+      let emptyHint = 'Open a conversation in Antigravity on your PC inside an approved folder and it will appear here automatically.';
+      if (state.projects.length === 0) {
+        emptyTitle = 'Approve a workspace folder first';
+        emptyHint = 'Add your project folder (for example FreeRein) in Workspaces & Agents so FreeRein can match your Antigravity sessions.';
+      } else if (projFilter === 'all' && unassigned.length > 0) {
+        emptyTitle = 'No sessions matched an approved folder yet';
+        emptyHint = `${unassigned.length} PC conversation(s) are currently unassigned. Switch the filter to "Unassigned PC chats" to link one to a folder.`;
       }
-
-      inputHtml = `<div class="q-options" role="${groupRole}" aria-label="${esc(q.prompt)}">${optionsHtml}${otherHtml}</div>`;
-    }
-
-    let statusBanner = '';
-    if (q.status === 'answered') {
-      statusBanner = `<div class="q-feedback success">✓ Answered: ${esc(q.answeredSummary || 'Submitted')}</div>`;
-    } else if (q.status === 'expired') {
-      statusBanner = `<div class="q-feedback error">This question expired before an answer was submitted.</div>`;
-    } else if (q.status === 'cancelled') {
-      statusBanner = `<div class="q-feedback info">This question was cancelled when the session stopped.</div>`;
-    } else if (draft.feedback) {
-      statusBanner = `<div class="q-feedback ${esc(draft.feedbackTone)}">${esc(draft.feedback)}</div>`;
-    }
-
-    panel.innerHTML = `
-      <div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <h4 class="q-prompt">${esc(q.prompt)}</h4>
-          <span class="pill ${q.inputMode === 'multiple' ? 'lilac' : ''}">${q.inputMode === 'multiple' ? 'Select all that apply' : q.inputMode === 'text' ? 'Written response' : 'Choose one'}</span>
+      tbody.innerHTML = `<tr><td colspan="6">
+        <div class="empty-box" style="margin:6px 0;">
+          <div style="font-weight:700;color:var(--text-primary);margin-bottom:4px;">${esc(emptyTitle)}</div>
+          <div class="muted">${esc(emptyHint)}</div>
         </div>
-        ${q.description ? `<p class="muted" style="margin:4px 0 0;">${esc(q.description)}</p>` : ''}
-        ${inputHtml}
-        ${statusBanner}
-        ${isPending ? `
-          <div class="btn-row" style="margin-top:12px;">
-            <button type="button" class="btn" ${draft.submitting ? 'disabled' : ''} onclick="submitQuestionAnswer('${esc(q.questionId)}')">
-              ${draft.submitting ? 'Submitting…' : 'Submit Answer'}
-            </button>
-            <span class="muted">Switching tabs keeps your draft safe and never submits automatically.</span>
-          </div>` : ''}
-      </div>`;
-  }
-
-  function selectQuestionTab(questionId) {
-    state.activeQuestionId = questionId;
-    state.hasNewUnseenQuestion = false;
-    renderQuestions();
-  }
-
-  function onQuestionTabKeyDown(event, index) {
-    const scoped = getSessionQuestions();
-    if (!scoped.length) return;
-    let nextIdx = null;
-    if (event.key === 'ArrowRight') nextIdx = (index + 1) % scoped.length;
-    else if (event.key === 'ArrowLeft') nextIdx = (index - 1 + scoped.length) % scoped.length;
-    else if (event.key === 'Home') nextIdx = 0;
-    else if (event.key === 'End') nextIdx = scoped.length - 1;
-    if (nextIdx !== null) {
-      event.preventDefault();
-      const target = scoped[nextIdx];
-      selectQuestionTab(target.questionId);
-      const btn = document.getElementById(`qtab-${target.questionId}`);
-      if (btn) btn.focus();
-    }
-  }
-
-  function jumpToNextPendingQuestion() {
-    const pending = getSessionQuestions().filter(q => q.status === 'pending');
-    if (!pending.length) return;
-    const idx = pending.findIndex(q => q.questionId === state.activeQuestionId);
-    const next = pending[(idx + 1) % pending.length];
-    selectQuestionTab(next.questionId);
-  }
-
-  function onQuestionOptionToggle(questionId, optionId) {
-    const q = state.questions.find(item => item.questionId === questionId);
-    if (!q || q.status !== 'pending') return;
-    const draft = getDraft(questionId);
-    if (q.inputMode === 'single') {
-      draft.selectedOptionIds = [optionId];
-      draft.otherSelected = false;
-    } else {
-      const idx = draft.selectedOptionIds.indexOf(optionId);
-      if (idx >= 0) draft.selectedOptionIds.splice(idx, 1);
-      else draft.selectedOptionIds.push(optionId);
-    }
-    draft.feedback = null;
-    renderQuestions();
-  }
-
-  function onQuestionOtherToggle(questionId) {
-    const q = state.questions.find(item => item.questionId === questionId);
-    if (!q || q.status !== 'pending') return;
-    const draft = getDraft(questionId);
-    if (q.inputMode === 'single') {
-      draft.selectedOptionIds = [];
-      draft.otherSelected = true;
-    } else {
-      draft.otherSelected = !draft.otherSelected;
-    }
-    draft.feedback = null;
-    renderQuestions();
-    if (draft.otherSelected) {
-      const box = document.getElementById(`q-custom-${questionId}`);
-      if (box) box.focus();
-    }
-  }
-
-  function onQuestionCustomInput(questionId, value) {
-    const draft = getDraft(questionId);
-    draft.customText = value;
-    draft.feedback = null;
-  }
-
-  async function submitQuestionAnswer(questionId) {
-    const q = state.questions.find(item => item.questionId === questionId);
-    if (!q || q.status !== 'pending') return;
-    const draft = getDraft(questionId);
-    if (draft.submitting) return;
-
-    const trimmed = (draft.customText || '').trim();
-    if (q.inputMode === 'text' && q.required !== false && !trimmed) {
-      draft.feedback = 'Please enter an answer before submitting.';
-      draft.feedbackTone = 'error';
-      renderQuestions();
-      return;
-    }
-    if (draft.otherSelected && !trimmed) {
-      draft.feedback = 'Please type your custom answer for "Other" before submitting.';
-      draft.feedbackTone = 'error';
-      renderQuestions();
-      return;
-    }
-    if (q.inputMode === 'single' && draft.selectedOptionIds.length === 0 && !draft.otherSelected) {
-      draft.feedback = 'Please select an option before submitting.';
-      draft.feedbackTone = 'error';
-      renderQuestions();
-      return;
-    }
-    if (q.inputMode === 'multiple' && draft.selectedOptionIds.length === 0 && !draft.otherSelected) {
-      draft.feedback = 'Please select at least one option before submitting.';
-      draft.feedbackTone = 'error';
-      renderQuestions();
+      </td></tr>`;
       return;
     }
 
-    draft.submitting = true;
-    draft.submissionId = draft.submissionId || `web-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    draft.feedback = null;
-    renderQuestions();
+    const projectNameMap = new Map(state.projects.map(p => [p.projectId, p.displayName || p.projectId]));
 
-    const res = await fetchJson(`/api/questions/${encodeURIComponent(questionId)}/answer`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        selectedOptionIds: draft.selectedOptionIds,
-        otherSelected: draft.otherSelected,
-        customText: trimmed,
-        submissionId: draft.submissionId,
-      }),
-    });
+    tbody.innerHTML = filtered.map(s => {
+      const isRunning = s.runState === 'running';
+      const runBadge = isRunning
+        ? `<span class="pill success"><span class="pulse-dot" aria-hidden="true"></span>Running</span>`
+        : `<span class="pill">Idle</span>`;
+      const queuedBadge = (s.queuedPromptCount || 0) > 0
+        ? `<div style="margin-top:4px;"><span class="pill coral">${s.queuedPromptCount} queued from phone</span></div>`
+        : '';
 
-    draft.submitting = false;
-    if (res.ok) {
-      showToast(`Answer submitted for "${q.tabLabel}"`);
-      await refreshAll();
-    } else {
-      draft.feedback = (res.data && res.data.error) || 'Could not submit answer. Your draft has been kept — please try again.';
-      draft.feedbackTone = 'error';
-      renderQuestions();
-    }
-  }
+      const mirrorBadge = (s.subscribedPeerCount || 0) > 0
+        ? `<span class="pill jade">${s.subscribedPeerCount} phone${s.subscribedPeerCount > 1 ? 's' : ''} mirroring</span>`
+        : `<span class="muted">Ready</span>`;
 
-  /* ---------------- PERMISSIONS ---------------- */
+      const sourceBadge = s.source === 'freerein'
+        ? `<span class="pill lilac">Started from phone</span>`
+        : `<span class="pill">PC session</span>`;
 
-  function renderPermissions() {
-    const banner = document.getElementById('permissionsBanner');
-    const list = document.getElementById('permissionsList');
-    if (!banner || !list) return;
-
-    const scoped = state.permissions.filter(p =>
-      p.status === 'pending' && (!state.selectedSessionId || p.sessionId === state.selectedSessionId)
-    );
-    if (scoped.length === 0) {
-      banner.style.display = 'none';
-      return;
-    }
-
-    banner.style.display = 'block';
-    list.innerHTML = scoped.map(p => `
-      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid #E8CFA4;">
-        <div>
-          <div><strong>${esc(p.tool)}</strong></div>
-          <div style="font-size:13.5px;">${esc(p.summary)}</div>
-        </div>
-        <div class="btn-row">
-          <button class="btn btn-sm" onclick="resolvePermission('${esc(p.requestId)}', 'allow')">Allow Once</button>
-          <button class="btn btn-danger btn-sm" onclick="resolvePermission('${esc(p.requestId)}', 'deny')">Deny</button>
-        </div>
-      </div>
-    `).join('');
-  }
-
-  async function resolvePermission(requestId, decision) {
-    const res = await fetchJson(`/api/permissions/${encodeURIComponent(requestId)}/decision`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision, scope: 'once' }),
-    });
-    if (res.ok) {
-      showToast(decision === 'allow' ? 'Permission allowed once' : 'Permission denied');
-      await refreshAll();
-    } else {
-      showToast((res.data && res.data.error) || 'Could not update permission');
-    }
-  }
-
-  /* ---------------- LIVE ACTIVITY & TERMINAL ---------------- */
-
-  function renderActivity() {
-    const streamEl = document.getElementById('activityStream');
-    const jumpBtn = document.getElementById('jumpLatestBtn');
-    const toggleBtn = document.getElementById('toggleRawBtn');
-    if (!streamEl) return;
-
-    toggleBtn.textContent = state.showRaw ? 'Structured view' : 'Raw terminal';
-
-    const wasNearBottom = (streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight) < 42;
-    const query = (document.getElementById('activitySearch')?.value || '').trim().toLowerCase();
-    const filter = document.getElementById('activityFilter')?.value || 'all';
-
-    if (state.showRaw) {
-      streamEl.innerHTML = state.rawOutput
-        ? `<pre class="raw-pre">${renderAnsiHtml(state.rawOutput)}</pre>`
-        : `<div class="empty-box" style="background:rgba(255,255,255,0.04);border-color:var(--term-border);color:var(--term-muted);">No raw terminal output recorded for this session yet.</div>`;
-    } else {
-      const items = state.activityEvents.filter(ev => {
-        if (filter === 'tool' && !['tool_start', 'tool_result'].includes(ev.kind)) return false;
-        if (filter === 'error' && !['error', 'warning'].includes(ev.kind)) return false;
-        if (!['all', 'tool', 'error'].includes(filter) && ev.kind !== filter) return false;
-        if (!query) return true;
-        return `${ev.title} ${ev.summary} ${ev.detail || ''} ${ev.toolName || ''} ${ev.command || ''} ${ev.filePath || ''}`.toLowerCase().includes(query);
-      });
-
-      if (items.length === 0) {
-        streamEl.innerHTML = `<div class="empty-box" style="background:rgba(255,255,255,0.04);border-color:var(--term-border);color:var(--term-muted);">
-          ${state.selectedSessionId ? 'No matching activity events.' : 'Start a session or try the Interactive Demo to view live agent activity here.'}
+      let folderCell = '';
+      if (s.projectId) {
+        const display = projectNameMap.get(s.projectId) || s.projectId;
+        folderCell = `<div><strong>${esc(display)}</strong></div><div class="mono muted">${esc(s.projectId)}</div>`;
+      } else if (state.projects.length > 0) {
+        const selectId = `link-proj-${esc(s.sessionId)}`;
+        const projOpts = state.projects.map(p =>
+          `<option value="${esc(p.projectId)}">${esc(p.displayName || p.projectId)}</option>`
+        ).join('');
+        folderCell = `<div class="link-inline">
+          <select class="select select-compact" id="${selectId}" aria-label="Choose workspace folder">${projOpts}</select>
+          <button class="btn btn-secondary btn-sm" onclick="linkSessionToFolder('${esc(s.sessionId)}')">Link</button>
         </div>`;
       } else {
-        streamEl.innerHTML = items.map(ev => {
-          const kindLabel = {
-            message: 'Message',
-            progress: 'Status',
-            command: 'Command',
-            tool_start: 'Tool',
-            tool_result: 'Tool Result',
-            file_change: 'File',
-            approval: 'Approval',
-            question: 'Question',
-            terminal: 'Terminal',
-            warning: 'Warning',
-            error: 'Error',
-            lifecycle: 'Session',
-          }[ev.kind] || ev.kind;
-
-          const bodyHtml = ev.kind === 'terminal' && ev.rawText
-            ? `<pre class="raw-pre" style="margin-top:4px;">${renderAnsiHtml(ev.rawText)}</pre>`
-            : `<div class="ev-summary">${esc(ev.summary)}</div>`;
-
-          return `<article class="ev-card kind-${esc(ev.kind)}">
-            <div class="ev-head">
-              <div class="ev-title">
-                <span style="opacity:.75;font-size:11px;text-transform:uppercase;letter-spacing:.04em;">${esc(kindLabel)}</span>
-                <span>${esc(ev.title)}</span>
-                ${ev.filePath ? `<span class="mono" style="color:var(--term-cyan);">${esc(ev.filePath)}</span>` : ''}
-              </div>
-              <span class="ev-time">${esc(formatTime(ev.timestampUtc))}</span>
-            </div>
-            ${ev.command ? `<div class="ev-cmd">$ ${esc(ev.command)}</div>` : ''}
-            ${bodyHtml}
-            ${ev.detail ? `<details class="ev-details"><summary>View details</summary><pre>${esc(ev.detail)}</pre></details>` : ''}
-          </article>`;
-        }).join('');
+        folderCell = `<span class="pill warning">Unassigned</span>`;
       }
-    }
 
-    if (state.autoScrollPinned && wasNearBottom) {
-      streamEl.scrollTop = streamEl.scrollHeight;
-      jumpBtn.classList.remove('visible');
-    } else if (!state.autoScrollPinned) {
-      jumpBtn.classList.add('visible');
-    }
+      return `<tr>
+        <td>
+          <div style="font-weight:700;color:var(--text-primary);">${esc(s.title || s.sessionId)}</div>
+          <div class="session-meta-row">
+            <span class="mono muted">${esc(s.sessionId.slice(0, 12))}</span>
+            ${sourceBadge}
+          </div>
+        </td>
+        <td><span class="pill info">${esc(s.providerDisplayName || s.providerId)}</span></td>
+        <td>${folderCell}</td>
+        <td>${runBadge}${queuedBadge}</td>
+        <td>${mirrorBadge}</td>
+        <td>
+          <div>${esc(s.itemCount || 0)} event${(s.itemCount || 0) === 1 ? '' : 's'}</div>
+          <div class="muted">${esc(formatRelativeTime(s.lastActivityUtc))}</div>
+        </td>
+      </tr>`;
+    }).join('');
   }
 
-  function scrollActivityToBottom() {
-    const streamEl = document.getElementById('activityStream');
-    const jumpBtn = document.getElementById('jumpLatestBtn');
-    if (streamEl) {
-      streamEl.scrollTop = streamEl.scrollHeight;
-      state.autoScrollPinned = true;
-    }
-    if (jumpBtn) jumpBtn.classList.remove('visible');
-  }
+  async function linkSessionToFolder(sessionId) {
+    const sel = document.getElementById(`link-proj-${sessionId}`);
+    const projectId = sel?.value;
+    if (!projectId) return;
 
-  function toggleRawView() {
-    state.showRaw = !state.showRaw;
-    renderActivity();
-  }
-
-  async function copyActivityOutput() {
-    const text = state.showRaw
-      ? state.rawOutput
-      : state.activityEvents.map(e => `[${formatTime(e.timestampUtc)}] ${e.title}: ${e.summary}`).join('\n');
-    if (!text) {
-      showToast('Nothing to copy yet');
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast('Session output copied to clipboard');
-    } catch {
-      showToast('Could not access clipboard');
-    }
-  }
-
-  /* ---------------- SESSION ACTIONS ---------------- */
-
-  function toggleStartForm(force) {
-    const card = document.getElementById('startSessionCard');
-    if (!card) return;
-    const show = typeof force === 'boolean' ? force : card.style.display === 'none';
-    card.style.display = show ? 'block' : 'none';
-    if (show) populateStartDropdowns();
-  }
-
-  function populateStartDropdowns() {
-    const agentSel = document.getElementById('startAgentSelect');
-    const projSel = document.getElementById('startProjectSelect');
-    if (agentSel && state.diag && state.diag.adapters) {
-      agentSel.innerHTML = state.diag.adapters.map(a =>
-        `<option value="${esc(a.agentId)}">${esc(a.displayName)}${a.isAvailable ? '' : ' (not installed on PATH)'}</option>`
-      ).join('');
-    }
-    if (projSel) {
-      const opts = state.projects.map(p =>
-        `<option value="${esc(p.projectId)}">${esc(p.displayName || p.projectId)} (${esc(p.projectId)})</option>`
-      );
-      if (opts.length === 0) {
-        opts.push('<option value="">No workspaces registered yet (use Interactive Demo)</option>');
-      }
-      projSel.innerHTML = opts.join('');
-    }
-  }
-
-  async function startSelectedSession() {
-    const agent = document.getElementById('startAgentSelect')?.value;
-    const projectId = document.getElementById('startProjectSelect')?.value;
-    const title = document.getElementById('startTitleInput')?.value?.trim() || null;
-    const statusEl = document.getElementById('startSessionStatus');
-    const res = await fetchJson('/api/sessions', {
+    const res = await fetchJson(`/api/bridge/sessions/${encodeURIComponent(sessionId)}/link`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ agent, projectId, title }),
+      body: JSON.stringify({ projectId }),
     });
-    if (res.ok && res.data) {
-      state.selectedSessionId = res.data.sessionId;
-      toggleStartForm(false);
-      showToast('Agent session started');
-      await refreshAll();
-    } else if (statusEl) {
-      statusEl.textContent = (res.data && res.data.error) || 'Could not start session.';
-    }
-  }
-
-  async function startGuidedDemo() {
-    const res = await fetchJson('/api/sessions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ agent: 'guided-demo', projectId: 'demo-workspace', title: 'Guided Walkthrough' }),
-    });
-    if (res.ok && res.data) {
-      state.selectedSessionId = res.data.sessionId;
-      state.activeQuestionId = null;
-      switchView('workspace');
-      showToast('Interactive walkthrough started — try the Question Tabs!');
+    if (res.ok) {
+      showToast(`Linked session to "${projectId}"`);
       await refreshAll();
     } else {
-      showToast('Could not start demo session');
-    }
-  }
-
-  async function renameActiveSession() {
-    if (!state.selectedSessionId) return;
-    const active = state.sessions.find(s => s.sessionId === state.selectedSessionId);
-    const next = window.prompt('Rename session:', active ? active.title : '');
-    if (!next || !next.trim()) return;
-    const res = await fetchJson(`/api/sessions/${encodeURIComponent(state.selectedSessionId)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: next.trim() }),
-    });
-    if (res.ok) {
-      showToast('Session renamed');
-      await refreshAll();
-    }
-  }
-
-  async function stopActiveSession() {
-    if (!state.selectedSessionId) return;
-    const res = await fetchJson(`/api/sessions/${encodeURIComponent(state.selectedSessionId)}/stop`, { method: 'POST' });
-    if (res.ok) {
-      showToast('Session stopped');
-      await refreshAll();
-    }
-  }
-
-  async function sendSessionMessage(event) {
-    event.preventDefault();
-    const input = document.getElementById('composerInput');
-    const text = (input?.value || '').trim();
-    if (!text || !state.selectedSessionId) return;
-    input.value = '';
-    const res = await fetchJson(`/api/sessions/${encodeURIComponent(state.selectedSessionId)}/prompt`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
-    });
-    if (res.ok) {
-      state.autoScrollPinned = true;
-      await refreshAll();
-    } else {
-      input.value = text;
-      showToast((res.data && res.data.error) || 'Could not send message');
+      showToast((res.data && res.data.error) || 'Could not link session');
     }
   }
 
@@ -966,7 +439,6 @@
       if (!res.ok || state.pairingSession !== sess) return;
       sess.pendingApprovals = res.data.pendingApprovals || 0;
       if (!res.data.active || res.data.sessionId !== sess.sessionId) {
-        // Window closed on the PC while we still had a countdown running -> a phone just paired (or it was replaced).
         clearInterval(startPairing._timer);
         state.pairingSession = null;
         document.getElementById('copyPairingBtn').style.display = 'none';
@@ -1040,7 +512,6 @@
   }
 
   function renderDevicesAndPolicy() {
-    // Live SAS cards
     const sasBox = document.getElementById('sasBox');
     if (sasBox) {
       sasBox.innerHTML = state.sasList.map(s => `
@@ -1056,7 +527,6 @@
       `).join('');
     }
 
-    // Paired devices table
     const pairsBody = document.getElementById('pairsBody');
     const policyMap = new Map(state.policies.map(p => [p.peerDeviceId, p]));
     if (pairsBody) {
@@ -1088,7 +558,6 @@
       }
     }
 
-    // Populate device dropdown without overwriting current user selection
     const sel = document.getElementById('polDeviceSelect');
     if (sel) {
       const prev = sel.value;
@@ -1101,7 +570,6 @@
       }
     }
 
-    // Render workspace checkboxes once project list changes
     const projBox = document.getElementById('polProjectCheckboxes');
     const projSig = state.projects.map(p => p.projectId).join('|');
     if (projBox && projBox.dataset.sig !== projSig) {
@@ -1179,6 +647,82 @@
     if (!window.confirm('Revoke this phone? It will be disconnected immediately and must pair again to reconnect.')) return;
     await fetchJson(`/api/pairs/${encodeURIComponent(deviceId)}/revoke`, { method: 'POST' });
     showToast('Device access revoked');
+    await refreshAll();
+  }
+
+  /* ---------------- WORKSPACES & BRIDGE PROVIDERS ---------------- */
+
+  function renderProjectsAndProviders() {
+    const tbody = document.getElementById('projTableBody');
+    if (tbody) {
+      if (state.projects.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="3" class="muted">No workspace folders registered yet. Add one above so FreeRein can bridge its chats to your phone.</td></tr>`;
+      } else {
+        tbody.innerHTML = state.projects.map(p => `
+          <tr>
+            <td><strong>${esc(p.displayName || p.projectId)}</strong><div class="mono muted">${esc(p.projectId)}</div></td>
+            <td class="mono">${esc(p.workingDirectory)}</td>
+            <td><button class="btn btn-secondary btn-sm" onclick="removeProject('${esc(p.projectId)}')">Remove</button></td>
+          </tr>
+        `).join('');
+      }
+    }
+
+    const matrix = document.getElementById('providersMatrixBody');
+    if (matrix) {
+      const check = v => v ? '<span class="pill success">Yes</span>' : '<span class="pill">No</span>';
+      const rows = [...state.bridgeProviders];
+
+      matrix.innerHTML = rows.map(p => `
+        <tr>
+          <td>
+            <strong>${esc(p.displayName)}</strong>
+            <div class="mono muted">${esc(p.providerId)}</div>
+          </td>
+          <td>
+            <span class="pill ${p.isAvailable ? 'success' : 'warning'}">
+              ${p.isAvailable ? 'Ready' : (p.supportsDiscovery ? 'Not detected' : 'Planned')}
+            </span>
+          </td>
+          <td>${check(p.supportsDiscovery)}</td>
+          <td>${check(p.supportsLiveTail)}</td>
+          <td>${check(p.supportsResume)}</td>
+          <td>${check(p.supportsCreate)}</td>
+          <td class="muted" style="max-width:280px;">${esc(p.limitationsNote || '—')}</td>
+        </tr>
+      `).join('');
+    }
+  }
+
+  async function saveProject() {
+    const id = document.getElementById('projId').value.trim();
+    const displayName = document.getElementById('projName').value.trim();
+    const workingDirectory = document.getElementById('projPath').value.trim();
+    const statusEl = document.getElementById('projStatus');
+    if (!id || !workingDirectory) {
+      if (statusEl) statusEl.textContent = 'Enter both a workspace ID and a local folder path.';
+      return;
+    }
+    const res = await fetchJson(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workingDirectory, displayName: displayName || null }),
+    });
+    if (res.ok) {
+      document.getElementById('projId').value = '';
+      document.getElementById('projName').value = '';
+      document.getElementById('projPath').value = '';
+      if (statusEl) statusEl.textContent = 'Workspace added.';
+      showToast(`Added workspace "${id}"`);
+      await refreshAll();
+    } else if (statusEl) {
+      statusEl.textContent = (res.data && res.data.error) || 'Could not add workspace.';
+    }
+  }
+
+  async function removeProject(projectId) {
+    await fetchJson(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+    showToast(`Removed workspace "${projectId}"`);
     await refreshAll();
   }
 
@@ -1297,80 +841,6 @@
     }
   }
 
-  /* ---------------- WORKSPACES & AGENT MATRIX ---------------- */
-
-  function renderProjectsAndAgents() {
-    const tbody = document.getElementById('projTableBody');
-    if (tbody) {
-      if (state.projects.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="3" class="muted">No workspace folders registered yet. Add one above to allow agents to work in it.</td></tr>`;
-      } else {
-        tbody.innerHTML = state.projects.map(p => `
-          <tr>
-            <td><strong>${esc(p.displayName || p.projectId)}</strong><div class="mono muted">${esc(p.projectId)}</div></td>
-            <td class="mono">${esc(p.workingDirectory)}</td>
-            <td><button class="btn btn-secondary btn-sm" onclick="removeProject('${esc(p.projectId)}')">Remove</button></td>
-          </tr>
-        `).join('');
-      }
-    }
-
-    const matrix = document.getElementById('agentsMatrixBody');
-    if (matrix && state.diag && state.diag.adapters) {
-      const check = v => v ? '<span class="pill success">Yes</span>' : '<span class="pill">Fallback</span>';
-      matrix.innerHTML = state.diag.adapters.map(a => `
-        <tr>
-          <td>
-            <strong>${esc(a.displayName)}</strong>
-            <div class="muted" style="font-size:12px;">${esc(a.integrationType)}</div>
-          </td>
-          <td>
-            <span class="pill ${a.isAvailable ? (a.isDemo ? 'lilac' : 'success') : 'warning'}">
-              ${a.isDemo ? 'Built-in Demo' : (a.isAvailable ? 'Ready' : 'Not installed')}
-            </span>
-          </td>
-          <td>${check(a.streamingOutput)}</td>
-          <td>${check(a.structuredQuestions)}</td>
-          <td>${check(a.toolEvents)}</td>
-          <td>${check(a.approvalRequests)}</td>
-          <td class="muted" style="max-width:280px;">${esc(a.limitationsNote || '—')}</td>
-        </tr>
-      `).join('');
-    }
-  }
-
-  async function saveProject() {
-    const id = document.getElementById('projId').value.trim();
-    const displayName = document.getElementById('projName').value.trim();
-    const workingDirectory = document.getElementById('projPath').value.trim();
-    const statusEl = document.getElementById('projStatus');
-    if (!id || !workingDirectory) {
-      if (statusEl) statusEl.textContent = 'Enter both a workspace ID and a local folder path.';
-      return;
-    }
-    const res = await fetchJson(`/api/projects/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workingDirectory, displayName: displayName || null }),
-    });
-    if (res.ok) {
-      document.getElementById('projId').value = '';
-      document.getElementById('projName').value = '';
-      document.getElementById('projPath').value = '';
-      if (statusEl) statusEl.textContent = 'Workspace added.';
-      showToast(`Added workspace "${id}"`);
-      await refreshAll();
-    } else if (statusEl) {
-      statusEl.textContent = (res.data && res.data.error) || 'Could not add workspace.';
-    }
-  }
-
-  async function removeProject(projectId) {
-    await fetchJson(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
-    showToast(`Removed workspace "${projectId}"`);
-    await refreshAll();
-  }
-
   /* ---------------- SETTINGS & AUDIT ---------------- */
 
   async function loadNotificationPrefs() {
@@ -1423,46 +893,19 @@
     }).join('');
   }
 
-  // Respect manual scroll in the live activity terminal
   document.addEventListener('DOMContentLoaded', () => {
-    const streamEl = document.getElementById('activityStream');
-    if (streamEl) {
-      streamEl.addEventListener('scroll', () => {
-        const atBottom = (streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight) < 36;
-        state.autoScrollPinned = atBottom;
-        const jumpBtn = document.getElementById('jumpLatestBtn');
-        if (jumpBtn) jumpBtn.classList.toggle('visible', !atBottom);
-      });
-    }
     loadNotificationPrefs();
     refreshAll();
-    setInterval(refreshAll, 2500);
+    setInterval(refreshAll, 3000);
   });
 
   // Expose handlers for inline HTML attributes
   Object.assign(window, {
     switchView,
     dismissOnboarding,
-    toggleStartForm,
-    startSelectedSession,
-    startGuidedDemo,
-    selectSession,
-    renameActiveSession,
-    stopActiveSession,
-    sendSessionMessage,
-    selectQuestionTab,
-    onQuestionTabKeyDown,
-    jumpToNextPendingQuestion,
-    onQuestionOptionToggle,
-    onQuestionOtherToggle,
-    onQuestionCustomInput,
-    submitQuestionAnswer,
-    resolvePermission,
-    toggleRawView,
-    copyActivityOutput,
-    scrollActivityToBottom,
-    renderSessions,
-    renderActivity,
+    refreshAll,
+    renderBridgedSessions,
+    linkSessionToFolder,
     startPairing,
     copyPairingLink,
     cancelPairing,
@@ -1478,4 +921,3 @@
     saveNotificationPrefs,
   });
 })();
-

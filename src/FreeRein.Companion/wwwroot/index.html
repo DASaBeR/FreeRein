@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <a class="skip-link" href="#mainContent">Skip to main workspace</a>
+  <a class="skip-link" href="#mainContent">Skip to main content</a>
 
   <div class="app-shell">
     <header class="topbar">
@@ -24,181 +24,131 @@
         </span>
         <div>
           <h1 class="brand-title">FreeRein PC Companion</h1>
-          <p class="brand-sub" id="hostSubtitle">Self-hosted remote control for your coding agents</p>
+          <p class="brand-sub" id="hostSubtitle">Mobile session bridge for your local coding agents</p>
         </div>
       </div>
 
       <div class="status-cluster" aria-live="polite">
         <span class="pill jade" id="topConnPill">Starting…</span>
         <span class="pill" id="topDevicesPill">0 phones connected</span>
-        <span class="pill coral" id="topQuestionsPill" style="display:none;">0 questions waiting</span>
+        <span class="pill" id="topMirroredPill">0 sessions bridged</span>
       </div>
     </header>
 
     <div class="workspace-body">
       <nav class="side-nav" aria-label="Main navigation">
-        <button class="nav-btn" data-view="workspace" aria-current="page" onclick="switchView('workspace')">
-          <span>Sessions &amp; Activity</span>
-          <span class="badge-count" id="navQBadge" style="display:none;">0</span>
+        <button class="nav-btn" data-view="bridge" aria-current="page" onclick="switchView('bridge')">
+          <span>Bridged Sessions</span>
+          <span class="badge-count jade-badge" id="navMirrorBadge" style="display:none;">0</span>
         </button>
         <button class="nav-btn" data-view="devices" onclick="switchView('devices')">
           <span>Devices &amp; Pairing</span>
           <span class="badge-count" id="navSasBadge" style="display:none;">!</span>
         </button>
-        <button class="nav-btn" data-view="connectivity" onclick="switchView('connectivity')">
-          <span>Connectivity</span>
-        </button>
         <button class="nav-btn" data-view="projects" onclick="switchView('projects')">
           <span>Workspaces &amp; Agents</span>
+        </button>
+        <button class="nav-btn" data-view="connectivity" onclick="switchView('connectivity')">
+          <span>Connectivity</span>
         </button>
         <button class="nav-btn" data-view="settings" onclick="switchView('settings')">
           <span>Settings &amp; Security</span>
         </button>
 
         <div class="nav-footer">
-          <div><strong>Private &amp; Local</strong></div>
-          <div>Dashboard served only on this computer (127.0.0.1). No cloud required.</div>
+          <div><strong>Pure Local Bridge</strong></div>
+          <div>Dashboard served only on this computer (127.0.0.1). Chat in Antigravity on PC or from your phone.</div>
         </div>
       </nav>
 
       <main class="main-content" id="mainContent">
-        <!-- Contextual First-Run Onboarding Guide -->
+        <!-- Contextual First-Run Onboarding Checklist -->
         <section class="onboarding-card" id="onboardingCard" aria-label="Quick setup checklist">
           <div class="onboarding-header">
             <div>
-              <h2 style="margin:0;font-size:17px;">Welcome to FreeRein</h2>
-              <p class="muted" style="margin:2px 0 0;">Control the AI coding agents on this computer from your phone in three simple steps.</p>
+              <h2 style="margin:0;font-size:17px;">Connect your PC agents to your phone</h2>
+              <p class="muted" style="margin:2px 0 0;">FreeRein runs quietly as a bridge — keep chatting in Antigravity on PC while mirroring and continuing sessions on mobile.</p>
             </div>
             <div class="btn-row">
-              <button class="btn btn-sm" onclick="startGuidedDemo()">Try Interactive Demo</button>
               <button class="btn btn-ghost btn-sm" onclick="dismissOnboarding()">Dismiss</button>
             </div>
           </div>
           <div class="onboarding-steps" id="onboardingSteps"></div>
         </section>
 
-        <!-- VIEW 1: SESSIONS, QUESTIONS & LIVE AGENT ACTIVITY -->
-        <section class="view-panel active" id="view-workspace" aria-label="Sessions and live activity">
+        <!-- VIEW 1: BRIDGED SESSIONS (READ-ONLY) -->
+        <section class="view-panel active" id="view-bridge" aria-label="Bridged agent sessions">
           <div class="section-head">
             <div>
-              <h2>Sessions &amp; Agent Activity</h2>
-              <p>Follow live progress, review tool commands, approve actions, and answer agent questions in dedicated tabs.</p>
+              <h2>Bridged Sessions</h2>
+              <p>Read-only status of local coding agent sessions available to your paired phones. Continue chatting directly in Antigravity on PC or switch &amp; prompt from mobile.</p>
             </div>
             <div class="btn-row">
-              <button class="btn btn-secondary" onclick="startGuidedDemo()">Try Interactive Demo</button>
-              <button class="btn" onclick="toggleStartForm()">+ New Session</button>
+              <button class="btn btn-secondary" onclick="switchView('projects')">Manage Folders</button>
+              <button class="btn" onclick="refreshAll()">Refresh</button>
             </div>
           </div>
 
-          <div class="card" id="startSessionCard" style="display:none;margin-bottom:16px;">
-            <h3>Start an Agent Session</h3>
-            <p class="muted" style="margin-top:0;">Pick a coding agent installed on this computer and an approved workspace folder.</p>
-            <div class="grid-3">
-              <div class="field">
-                <label for="startAgentSelect">Agent</label>
-                <select class="select" id="startAgentSelect"></select>
-              </div>
-              <div class="field">
-                <label for="startProjectSelect">Workspace Folder</label>
-                <select class="select" id="startProjectSelect"></select>
-              </div>
-              <div class="field">
-                <label for="startTitleInput">Session Name (optional)</label>
-                <input class="input" id="startTitleInput" type="text" placeholder="e.g., Fix login flow" maxlength="80" />
-              </div>
-            </div>
-            <div class="btn-row">
-              <button class="btn" onclick="startSelectedSession()">Start Session</button>
-              <button class="btn btn-secondary" onclick="toggleStartForm(false)">Cancel</button>
-              <span class="muted" id="startSessionStatus" role="status"></span>
-            </div>
+          <div class="grid-3 bridge-kpis" id="bridgeKpis">
+            <article class="card kpi-card">
+              <div class="kpi-label">Mirrored on Phone</div>
+              <div class="kpi-value" id="kpiMirrored">0</div>
+              <div class="muted" id="kpiMirroredSub">No phone viewing a session right now</div>
+            </article>
+            <article class="card kpi-card">
+              <div class="kpi-label">Bridged Sessions</div>
+              <div class="kpi-value" id="kpiSessions">0</div>
+              <div class="muted" id="kpiSessionsSub">Mapped to approved workspace folders</div>
+            </article>
+            <article class="card kpi-card">
+              <div class="kpi-label">Active Bridge Providers</div>
+              <div class="kpi-value" id="kpiProviders">0</div>
+              <div class="muted" id="kpiProvidersSub">Detecting local coding agents…</div>
+            </article>
           </div>
 
-          <div class="workspace-split">
-            <!-- Session List -->
-            <aside class="session-pane" aria-label="Agent sessions">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-                <h3 style="margin:0;font-size:15px;">Sessions</h3>
-                <span class="pill" id="sessionCountPill">0</span>
+          <section class="card" style="margin-top:16px;">
+            <div class="bridge-toolbar">
+              <div class="bridge-filters">
+                <label for="bridgeFilterProject" class="sr-only">Filter by workspace folder</label>
+                <select class="select" id="bridgeFilterProject" style="width:auto;min-width:190px;" onchange="renderBridgedSessions()">
+                  <option value="all">All approved folders</option>
+                  <option value="unassigned">Unassigned PC chats</option>
+                </select>
+
+                <label for="bridgeFilterProvider" class="sr-only">Filter by coding agent</label>
+                <select class="select" id="bridgeFilterProvider" style="width:auto;min-width:170px;" onchange="renderBridgedSessions()">
+                  <option value="all">All agents</option>
+                </select>
+
+                <label for="bridgeSearchInput" class="sr-only">Search bridged sessions</label>
+                <input class="input" id="bridgeSearchInput" type="search" placeholder="Search session title or ID…" style="max-width:260px;" oninput="renderBridgedSessions()" />
               </div>
-              <label for="sessionSearchInput" class="sr-only">Filter sessions</label>
-              <input class="input" id="sessionSearchInput" type="search" placeholder="Search sessions…" oninput="renderSessions()" />
-              <div class="session-list" id="sessionList" role="list"></div>
-            </aside>
-
-            <!-- Active Session Main Area -->
-            <div id="activeSessionColumn">
-              <!-- Dedicated Agent Question Tabs -->
-              <section class="questions-card" id="questionsCard" style="display:none;" aria-label="Agent questions requiring your answer">
-                <div class="questions-header">
-                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                    <h3 style="margin:0;font-size:16px;">Questions</h3>
-                    <span class="pill coral" id="pendingQuestionsBadge">0 pending</span>
-                    <span class="pill info" id="newQuestionNotice" style="display:none;">New question arrived</span>
-                  </div>
-                  <button class="btn btn-secondary btn-sm" id="nextPendingBtn" onclick="jumpToNextPendingQuestion()">Next unanswered</button>
-                </div>
-
-                <div class="question-tablist" id="questionTablist" role="tablist" aria-label="Pending and answered agent questions"></div>
-                <div id="questionTabpanel" role="tabpanel" tabindex="0"></div>
-              </section>
-
-              <!-- Explicit Permission Approval Requests -->
-              <section class="perm-banner" id="permissionsBanner" style="display:none;" aria-label="Pending approval requests">
-                <div style="font-weight:700;margin-bottom:6px;">Approval Required — Agent paused until you decide</div>
-                <div id="permissionsList"></div>
-              </section>
-
-              <!-- Live Activity & Terminal Workspace -->
-              <section class="activity-panel" aria-label="Agent activity and terminal output">
-                <div class="activity-toolbar">
-                  <div style="min-width:0;">
-                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                      <h3 id="activeSessionTitle" style="margin:0;font-size:16px;">No session selected</h3>
-                      <span class="pill" id="activeSessionStatusPill">Idle</span>
-                    </div>
-                    <div class="muted" id="activeSessionMeta">Start a real agent or click "Try Interactive Demo" to explore.</div>
-                  </div>
-                  <div class="btn-row" id="activeSessionActions" style="display:none;">
-                    <button class="btn btn-secondary btn-sm" onclick="renameActiveSession()">Rename</button>
-                    <button class="btn btn-danger btn-sm" id="stopSessionBtn" onclick="stopActiveSession()">Stop Session</button>
-                  </div>
-                </div>
-
-                <div class="activity-controls">
-                  <label for="activitySearch" class="sr-only">Search session activity</label>
-                  <input class="input" id="activitySearch" type="search" placeholder="Search messages, tools, or output…" style="max-width:260px;min-height:34px;padding:5px 10px;" oninput="renderActivity()" />
-                  <label for="activityFilter" class="sr-only">Filter event type</label>
-                  <select class="select" id="activityFilter" style="width:auto;min-height:34px;padding:4px 10px;" onchange="renderActivity()">
-                    <option value="all">All events</option>
-                    <option value="message">Messages</option>
-                    <option value="command">Commands</option>
-                    <option value="tool">Tool activity</option>
-                    <option value="file_change">File changes</option>
-                    <option value="terminal">Terminal output</option>
-                    <option value="error">Errors &amp; warnings</option>
-                  </select>
-                  <button class="btn btn-secondary btn-sm" id="toggleRawBtn" onclick="toggleRawView()">Raw terminal</button>
-                  <button class="btn btn-secondary btn-sm" onclick="copyActivityOutput()">Copy output</button>
-                </div>
-
-                <div class="terminal-stream" id="activityStream" role="log" aria-live="polite" aria-label="Live agent output">
-                  <div class="empty-box" style="background:rgba(255,255,255,0.04);border-color:var(--term-border);color:var(--term-muted);">
-                    No activity yet. Start a session or try the Interactive Demo to see live streaming tool activity, terminal output, and question tabs.
-                  </div>
-                </div>
-                <div style="background:var(--term-bg);padding:0 16px 10px;display:flex;justify-content:flex-end;">
-                  <button class="btn btn-sm jump-latest" id="jumpLatestBtn" onclick="scrollActivityToBottom()">Jump to latest</button>
-                </div>
-
-                <form class="composer" onsubmit="sendSessionMessage(event)">
-                  <label for="composerInput" class="sr-only">Send a message to the agent</label>
-                  <input class="input" id="composerInput" type="text" placeholder="Send a follow-up instruction to the active agent…" disabled />
-                  <button class="btn" id="composerSendBtn" type="submit" disabled>Send</button>
-                </form>
-              </section>
+              <span class="pill" id="bridgeCountPill">0 sessions</span>
             </div>
-          </div>
+
+            <div class="table-wrap" style="margin-top:12px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Session</th>
+                    <th>Agent</th>
+                    <th>Workspace Folder</th>
+                    <th>Run State</th>
+                    <th>Mobile Mirror</th>
+                    <th>Activity</th>
+                  </tr>
+                </thead>
+                <tbody id="bridgedSessionsBody">
+                  <tr><td colspan="6" class="muted">Discovering local agent sessions…</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="bridge-footnote muted">
+              Sessions belonging to folders you have not approved are hidden from phones automatically. If a new PC chat hasn't touched files yet, you can link it to an approved folder above.
+            </div>
+          </section>
         </section>
 
         <!-- VIEW 2: DEVICES & PAIRING -->
@@ -245,11 +195,11 @@
                 <label>Allowed Workspaces</label>
                 <div id="polProjectCheckboxes" class="muted">Add a workspace folder first in Workspaces &amp; Agents.</div>
               </div>
-              <label class="check-row"><input id="polStart" type="checkbox" checked /> <span>May start agent sessions</span></label>
-              <label class="check-row"><input id="polStop" type="checkbox" checked /> <span>May stop running sessions</span></label>
-              <label class="check-row"><input id="polPrompt" type="checkbox" checked /> <span>May send messages &amp; answer questions</span></label>
+              <label class="check-row"><input id="polStart" type="checkbox" checked /> <span>May start new agent sessions</span></label>
+              <label class="check-row"><input id="polStop" type="checkbox" checked /> <span>May stop FreeRein-started runs</span></label>
+              <label class="check-row"><input id="polPrompt" type="checkbox" checked /> <span>May send follow-up prompts &amp; answer questions</span></label>
               <label class="check-row"><input id="polPerm" type="checkbox" checked /> <span>May approve or deny permission requests (never automatic)</span></label>
-              <label class="check-row"><input id="polRead" type="checkbox" checked /> <span>May view live activity &amp; session status</span></label>
+              <label class="check-row"><input id="polRead" type="checkbox" checked /> <span>May mirror &amp; switch sessions in allowed folders</span></label>
               <div class="btn-row" style="margin-top:10px;">
                 <button class="btn" onclick="savePolicy()">Save Access Permissions</button>
                 <span class="muted" id="polStatus" role="status"></span>
@@ -270,7 +220,67 @@
           </section>
         </section>
 
-        <!-- VIEW 3: CONNECTIVITY & DIAGNOSTICS -->
+        <!-- VIEW 3: WORKSPACES & AGENTS -->
+        <section class="view-panel" id="view-projects" aria-label="Workspaces and bridge providers">
+          <div class="section-head">
+            <div>
+              <h2>Workspaces &amp; Agents</h2>
+              <p>Approve which project folders on this PC may be mirrored to your phone, and view detected local agent bridges.</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Approved Workspace Folders</h3>
+            <p class="muted" style="margin-top:0;">Phones can only view sessions and start chats inside folders you approve here — they can never browse arbitrary paths on your PC.</p>
+            <div class="grid-3">
+              <div class="field">
+                <label for="projId">Short Workspace ID</label>
+                <input class="input" id="projId" type="text" placeholder="e.g. freerein" />
+              </div>
+              <div class="field">
+                <label for="projName">Friendly Name (optional)</label>
+                <input class="input" id="projName" type="text" placeholder="e.g. FreeRein" />
+              </div>
+              <div class="field">
+                <label for="projPath">Folder Path on This PC</label>
+                <input class="input" id="projPath" type="text" placeholder="e.g. D:\Programming\ASP.Net_Core\FreeRein" />
+              </div>
+            </div>
+            <div class="btn-row">
+              <button class="btn" onclick="saveProject()">Add Workspace</button>
+              <span class="muted" id="projStatus" role="status"></span>
+            </div>
+            <div class="table-wrap" style="margin-top:14px;">
+              <table>
+                <thead><tr><th>Workspace</th><th>Folder</th><th>Action</th></tr></thead>
+                <tbody id="projTableBody"><tr><td colspan="3" class="muted">Loading…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Session Bridge Providers</h3>
+            <p class="muted" style="margin-top:0;">Local coding agents whose sessions FreeRein can mirror live and resume from your phone.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Provider</th>
+                    <th>Status</th>
+                    <th>Discovery</th>
+                    <th>Live Mirror</th>
+                    <th>Resume / Prompt</th>
+                    <th>New Session</th>
+                    <th>Notes</th>
+                  </tr>
+                </thead>
+                <tbody id="providersMatrixBody"><tr><td colspan="7" class="muted">Loading…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: CONNECTIVITY & DIAGNOSTICS -->
         <section class="view-panel" id="view-connectivity" aria-label="Connectivity and diagnostics">
           <div class="section-head">
             <div>
@@ -295,66 +305,6 @@
               <div id="techDetailsBox" style="margin-top:10px;"></div>
             </details>
           </section>
-        </section>
-
-        <!-- VIEW 4: WORKSPACES & AGENTS -->
-        <section class="view-panel" id="view-projects" aria-label="Workspaces and agent compatibility">
-          <div class="section-head">
-            <div>
-              <h2>Workspaces &amp; Agents</h2>
-              <p>Choose which folders on this computer agents may work in, and see what each coding agent supports.</p>
-            </div>
-          </div>
-
-          <div class="card">
-            <h3>Approved Workspace Folders</h3>
-            <p class="muted" style="margin-top:0;">Phones can only pick from workspaces you register here — they can never browse arbitrary folders on your computer.</p>
-            <div class="grid-3">
-              <div class="field">
-                <label for="projId">Short Workspace ID</label>
-                <input class="input" id="projId" type="text" placeholder="e.g. my-app" />
-              </div>
-              <div class="field">
-                <label for="projName">Friendly Name (optional)</label>
-                <input class="input" id="projName" type="text" placeholder="e.g. My Web App" />
-              </div>
-              <div class="field">
-                <label for="projPath">Folder Path on This PC</label>
-                <input class="input" id="projPath" type="text" placeholder="e.g. D:\Projects\MyApp" />
-              </div>
-            </div>
-            <div class="btn-row">
-              <button class="btn" onclick="saveProject()">Add Workspace</button>
-              <span class="muted" id="projStatus" role="status"></span>
-            </div>
-            <div class="table-wrap" style="margin-top:14px;">
-              <table>
-                <thead><tr><th>Workspace</th><th>Folder</th><th>Action</th></tr></thead>
-                <tbody id="projTableBody"><tr><td colspan="3" class="muted">Loading…</td></tr></tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="card">
-            <h3>Agent Compatibility Matrix</h3>
-            <p class="muted" style="margin-top:0;">FreeRein stays agent-agnostic and only enables interactive features that each agent actually exposes.</p>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Agent</th>
-                    <th>Status</th>
-                    <th>Streaming</th>
-                    <th>Question Tabs</th>
-                    <th>Tool Events</th>
-                    <th>Approvals</th>
-                    <th>Notes</th>
-                  </tr>
-                </thead>
-                <tbody id="agentsMatrixBody"><tr><td colspan="7" class="muted">Loading…</td></tr></tbody>
-              </table>
-            </div>
-          </div>
         </section>
 
         <!-- VIEW 5: SETTINGS & SECURITY -->

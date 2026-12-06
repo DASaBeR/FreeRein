@@ -366,6 +366,79 @@ html, body {
   background: var(--coral-soft);
   color: var(--coral-text);
 }
+.badge-count.jade-badge {
+  background: var(--jade-soft);
+  color: var(--jade);
+}
+
+/* Pure Bridge Dashboard KPIs & Table Toolbar */
+.bridge-kpis .kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.kpi-label {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+.kpi-value {
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.15;
+  color: var(--jade);
+}
+.bridge-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.bridge-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+}
+.session-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.link-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 190px;
+}
+.select-compact {
+  min-height: 34px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+.bridge-footnote {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--success);
+  display: inline-block;
+  animation: freerein-pulse 1.5s ease-in-out infinite;
+}
+@keyframes freerein-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
 
 /* Buttons */
 .btn {

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+using FreeRein.Companion.Bridge;
 using FreeRein.Companion.Connectivity;
 using FreeRein.Companion.Models;
 using FreeRein.Companion.Storage;
@@ -265,7 +266,8 @@ public static class AgentAdapterMessageWiring
         ProjectRegistry? projectRegistry = null,
         IPairPolicyStore? policyStore = null,
         QuestionRequestTracker? questionTracker = null,
-        SessionActivityStore? activityStore = null)
+        SessionActivityStore? activityStore = null,
+        SessionBridgeCoordinator? sessionBridge = null)
     {
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(registry);
@@ -276,10 +278,11 @@ public static class AgentAdapterMessageWiring
             if (streamBridge is not null)
             {
                 IReadOnlyList<AgentCapabilityProfile> caps = registry.ListCapabilities();
+                IReadOnlyList<BridgeProviderInfo> bridgeProviders = sessionBridge?.ListProviders() ?? [];
                 await streamBridge.EnqueueAgentListResultAsync(
                     peerDeviceId,
                     message.Corr,
-                    new { adapters = caps },
+                    new { adapters = caps, providers = bridgeProviders },
                     ct).ConfigureAwait(false);
             }
 
@@ -319,6 +322,19 @@ public static class AgentAdapterMessageWiring
 
         router.Register("session.read", async (peerDeviceId, message, ct) =>
         {
+            string? action = TryReadOptionalString(message.Body, "action");
+            if (sessionBridge is not null && !string.IsNullOrWhiteSpace(action))
+            {
+                return await HandleBridgeSessionReadAsync(
+                    action,
+                    peerDeviceId,
+                    message,
+                    sessionBridge,
+                    streamBridge,
+                    policyStore,
+                    ct).ConfigureAwait(false);
+            }
+
             if (streamBridge is not null)
             {
                 List<object> sessionItems = [];
@@ -347,9 +363,7 @@ public static class AgentAdapterMessageWiring
                     }
                 }
 
-                string? requestedSessionId = message.Body.TryGetProperty("sessionId", out JsonElement sidEl) && sidEl.ValueKind == JsonValueKind.String
-                    ? sidEl.GetString()
-                    : null;
+                string? requestedSessionId = TryReadOptionalString(message.Body, "sessionId");
 
                 IReadOnlyList<AgentQuestion> questions = questionTracker?.List(requestedSessionId, peerDeviceId) ?? [];
                 IReadOnlyList<PendingPermissionInfo> perms = activityStore?.ListPermissions(pendingOnly: true, requestedSessionId) ?? [];
@@ -413,10 +427,6 @@ public static class AgentAdapterMessageWiring
         {
             string agent = message.Body.GetProperty("agent").GetString()!;
             string projectId = message.Body.GetProperty("projectId").GetString()!;
-            if (!registry.TryGetAdapter(agent, out IAgentAdapter? adapter) || adapter is null)
-            {
-                return RouteOutcome.UnsupportedKind;
-            }
 
             Dictionary<string, string>? opts = null;
             if (message.Body.TryGetProperty("options", out JsonElement optEl) && optEl.ValueKind == JsonValueKind.Object)
@@ -429,6 +439,41 @@ public static class AgentAdapterMessageWiring
                         opts[p.Name] = p.Value.GetString()!;
                     }
                 }
+            }
+
+            if (sessionBridge is not null &&
+                opts is not null &&
+                opts.TryGetValue("sessionMode", out string? modeVal) &&
+                string.Equals(modeVal, "bridge", StringComparison.OrdinalIgnoreCase) &&
+                sessionBridge.TryGetProvider(agent, out _))
+            {
+                opts.TryGetValue("prompt", out string? initPrompt);
+                opts.TryGetValue("title", out string? customTitle);
+                opts.TryGetValue("model", out string? model);
+                opts.TryGetValue("mode", out string? execMode);
+
+                BridgedSessionSummary created = await sessionBridge.CreateSessionAsync(
+                    new CreateBridgedSessionRequest(agent, projectId, peerDeviceId, initPrompt, customTitle, model, execMode),
+                    ct).ConfigureAwait(false);
+
+                if (streamBridge is not null)
+                {
+                    await streamBridge.EnqueueLifecycleAsync(
+                        peerDeviceId,
+                        created.SessionId,
+                        "started",
+                        created.ProviderId,
+                        created.ProjectId,
+                        created.Title,
+                        ct).ConfigureAwait(false);
+                }
+
+                return RouteOutcome.Handled;
+            }
+
+            if (!registry.TryGetAdapter(agent, out IAgentAdapter? adapter) || adapter is null)
+            {
+                return RouteOutcome.UnsupportedKind;
             }
 
             AgentSessionInfo started = adapter is IPeerAwareAgentAdapter liveAdapter
@@ -450,6 +495,22 @@ public static class AgentAdapterMessageWiring
             IAgentAdapter? adapter = registry.ResolveAdapterForSession(sessionId);
             if (adapter is null)
             {
+                if (sessionBridge is not null)
+                {
+                    (ISessionBridgeProvider _, BridgedSessionSummary Summary)? resolved =
+                        await sessionBridge.ResolveSessionAsync(sessionId, ct).ConfigureAwait(false);
+                    if (resolved is not null)
+                    {
+                        if (!await IsPeerAuthorizedForProjectAsync(policyStore, peerDeviceId, resolved.Value.Summary.ProjectId, ct).ConfigureAwait(false))
+                        {
+                            return RouteOutcome.NotAuthorized;
+                        }
+
+                        bool bridgeStopped = await sessionBridge.StopActiveRunAsync(sessionId, ct).ConfigureAwait(false);
+                        return bridgeStopped ? RouteOutcome.Handled : RouteOutcome.Failed;
+                    }
+                }
+
                 return RouteOutcome.Failed;
             }
 
@@ -481,6 +542,22 @@ public static class AgentAdapterMessageWiring
             IAgentAdapter? adapter = registry.ResolveAdapterForSession(sessionId);
             if (adapter is null)
             {
+                if (sessionBridge is not null)
+                {
+                    (ISessionBridgeProvider _, BridgedSessionSummary Summary)? resolved =
+                        await sessionBridge.ResolveSessionAsync(sessionId, ct).ConfigureAwait(false);
+                    if (resolved is not null)
+                    {
+                        if (!await IsPeerAuthorizedForProjectAsync(policyStore, peerDeviceId, resolved.Value.Summary.ProjectId, ct).ConfigureAwait(false))
+                        {
+                            return RouteOutcome.NotAuthorized;
+                        }
+
+                        PromptDispatchResult dispatched = await sessionBridge.SubmitPromptAsync(peerDeviceId, sessionId, text, ct).ConfigureAwait(false);
+                        return dispatched.Accepted ? RouteOutcome.Handled : RouteOutcome.Failed;
+                    }
+                }
+
                 return RouteOutcome.Failed;
             }
 
@@ -583,6 +660,221 @@ public static class AgentAdapterMessageWiring
             return RouteOutcome.Handled;
         });
     }
+
+    private static async ValueTask<RouteOutcome> HandleBridgeSessionReadAsync(
+        string action,
+        string peerDeviceId,
+        InnerMessage message,
+        SessionBridgeCoordinator sessionBridge,
+        PeerStreamBridge? streamBridge,
+        IPairPolicyStore? policyStore,
+        CancellationToken ct)
+    {
+        PairPolicy? policy = policyStore is not null
+            ? await policyStore.GetPolicyAsync(peerDeviceId, ct).ConfigureAwait(false)
+            : null;
+        IReadOnlySet<string>? allowedProjects = policy?.AllowedProjects;
+
+        switch (action)
+        {
+            case "list_sessions":
+            {
+                string? projectId = TryReadOptionalString(message.Body, "projectId");
+                string? providerId = TryReadOptionalString(message.Body, "providerId");
+                if (!string.IsNullOrWhiteSpace(projectId) &&
+                    allowedProjects is not null &&
+                    !allowedProjects.Contains(projectId))
+                {
+                    return RouteOutcome.NotAuthorized;
+                }
+
+                IReadOnlyList<BridgedSessionSummary> sessions = await sessionBridge.DiscoverSessionsAsync(
+                    projectIdFilter: projectId,
+                    providerIdFilter: providerId,
+                    allowedProjects: allowedProjects,
+                    cancellationToken: ct).ConfigureAwait(false);
+
+                if (streamBridge is not null)
+                {
+                    await streamBridge.EnqueueBridgedSessionsAsync(
+                        peerDeviceId,
+                        message.Corr,
+                        projectId,
+                        sessions,
+                        sessionBridge.ListProviders(),
+                        ct).ConfigureAwait(false);
+                }
+
+                return RouteOutcome.Handled;
+            }
+
+            case "subscribe":
+            {
+                string? sessionId = TryReadOptionalString(message.Body, "sessionId");
+                if (string.IsNullOrWhiteSpace(sessionId))
+                {
+                    return RouteOutcome.Failed;
+                }
+
+                (ISessionBridgeProvider _, BridgedSessionSummary Summary)? resolved =
+                    await sessionBridge.ResolveSessionAsync(sessionId, ct).ConfigureAwait(false);
+                if (resolved is null)
+                {
+                    return RouteOutcome.Failed;
+                }
+
+                if (allowedProjects is not null &&
+                    (string.IsNullOrWhiteSpace(resolved.Value.Summary.ProjectId) ||
+                     !allowedProjects.Contains(resolved.Value.Summary.ProjectId)))
+                {
+                    return RouteOutcome.NotAuthorized;
+                }
+
+                long? afterSeq = TryReadOptionalInt64(message.Body, "afterSequence");
+                int limit = TryReadOptionalInt32(message.Body, "limit") ?? 80;
+                BridgedSessionHistoryPage? page = await sessionBridge.SubscribePeerAsync(
+                    peerDeviceId,
+                    sessionId,
+                    afterSeq,
+                    limit,
+                    ct).ConfigureAwait(false);
+                if (page is null)
+                {
+                    return RouteOutcome.Failed;
+                }
+
+                if (streamBridge is not null)
+                {
+                    await streamBridge.EnqueueChatHistoryAsync(peerDeviceId, message.Corr, page, ct).ConfigureAwait(false);
+                }
+
+                return RouteOutcome.Handled;
+            }
+
+            case "unsubscribe":
+            {
+                string? sessionId = TryReadOptionalString(message.Body, "sessionId");
+                if (!string.IsNullOrWhiteSpace(sessionId))
+                {
+                    await sessionBridge.UnsubscribePeerAsync(peerDeviceId, sessionId, ct).ConfigureAwait(false);
+                }
+
+                return RouteOutcome.Handled;
+            }
+
+            case "history":
+            {
+                string? sessionId = TryReadOptionalString(message.Body, "sessionId");
+                if (string.IsNullOrWhiteSpace(sessionId))
+                {
+                    return RouteOutcome.Failed;
+                }
+
+                (ISessionBridgeProvider _, BridgedSessionSummary Summary)? resolved =
+                    await sessionBridge.ResolveSessionAsync(sessionId, ct).ConfigureAwait(false);
+                if (resolved is null)
+                {
+                    return RouteOutcome.Failed;
+                }
+
+                if (allowedProjects is not null &&
+                    (string.IsNullOrWhiteSpace(resolved.Value.Summary.ProjectId) ||
+                     !allowedProjects.Contains(resolved.Value.Summary.ProjectId)))
+                {
+                    return RouteOutcome.NotAuthorized;
+                }
+
+                long? beforeSeq = TryReadOptionalInt64(message.Body, "beforeSequence");
+                long? afterSeq = TryReadOptionalInt64(message.Body, "afterSequence");
+                int limit = TryReadOptionalInt32(message.Body, "limit") ?? 80;
+                BridgedSessionHistoryPage? page = await sessionBridge.ReadHistoryAsync(
+                    sessionId,
+                    beforeSeq,
+                    afterSeq,
+                    limit,
+                    ct).ConfigureAwait(false);
+                if (page is null)
+                {
+                    return RouteOutcome.Failed;
+                }
+
+                if (streamBridge is not null)
+                {
+                    await streamBridge.EnqueueChatHistoryAsync(peerDeviceId, message.Corr, page, ct).ConfigureAwait(false);
+                }
+
+                return RouteOutcome.Handled;
+            }
+
+            case "cancel_queued":
+            {
+                string? sessionId = TryReadOptionalString(message.Body, "sessionId");
+                string? queueId = TryReadOptionalString(message.Body, "queueId");
+                if (string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrWhiteSpace(queueId))
+                {
+                    return RouteOutcome.Failed;
+                }
+
+                (ISessionBridgeProvider _, BridgedSessionSummary Summary)? resolved =
+                    await sessionBridge.ResolveSessionAsync(sessionId, ct).ConfigureAwait(false);
+                if (resolved is null)
+                {
+                    return RouteOutcome.Failed;
+                }
+
+                if (allowedProjects is not null &&
+                    (string.IsNullOrWhiteSpace(resolved.Value.Summary.ProjectId) ||
+                     !allowedProjects.Contains(resolved.Value.Summary.ProjectId)))
+                {
+                    return RouteOutcome.NotAuthorized;
+                }
+
+                bool cancelled = await sessionBridge.CancelQueuedPromptAsync(peerDeviceId, sessionId, queueId, ct).ConfigureAwait(false);
+                return cancelled ? RouteOutcome.Handled : RouteOutcome.Failed;
+            }
+
+            default:
+                return RouteOutcome.Failed;
+        }
+    }
+
+    private static async ValueTask<bool> IsPeerAuthorizedForProjectAsync(
+        IPairPolicyStore? policyStore,
+        string peerDeviceId,
+        string? projectId,
+        CancellationToken ct)
+    {
+        if (policyStore is null)
+        {
+            return true;
+        }
+
+        PairPolicy? policy = await policyStore.GetPolicyAsync(peerDeviceId, ct).ConfigureAwait(false);
+        return policy is not null &&
+               !string.IsNullOrWhiteSpace(projectId) &&
+               policy.AllowedProjects.Contains(projectId);
+    }
+
+    private static string? TryReadOptionalString(JsonElement body, string propertyName) =>
+        body.ValueKind == JsonValueKind.Object &&
+        body.TryGetProperty(propertyName, out JsonElement el) &&
+        el.ValueKind == JsonValueKind.String
+            ? el.GetString()
+            : null;
+
+    private static long? TryReadOptionalInt64(JsonElement body, string propertyName) =>
+        body.ValueKind == JsonValueKind.Object &&
+        body.TryGetProperty(propertyName, out JsonElement el) &&
+        el.TryGetInt64(out long v)
+            ? v
+            : null;
+
+    private static int? TryReadOptionalInt32(JsonElement body, string propertyName) =>
+        body.ValueKind == JsonValueKind.Object &&
+        body.TryGetProperty(propertyName, out JsonElement el) &&
+        el.TryGetInt32(out int v)
+            ? v
+            : null;
 }
 
 /// <summary>

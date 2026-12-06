@@ -2,6 +2,7 @@ import {AppState, type AppStateStatus} from 'react-native';
 import {
   ActivityFeedStore,
   BiometricGuard,
+  BridgeChatStore,
   ConnectionStateTracker,
   DEFAULT_NOTIFICATION_PREFERENCES,
   DiagnosticCode,
@@ -13,6 +14,12 @@ import {
   SecureChannelClient,
   StreamCreditGrantor,
   buildActionableNotification,
+  buildCancelQueuedPromptRequest,
+  buildListBridgedSessionsRequest,
+  buildSessionHistoryRequest,
+  buildStartBridgedSessionRequest,
+  buildSubscribeSessionRequest,
+  buildUnsubscribeSessionRequest,
   createRuntimeWebSocketFactory,
   decodeBase64Url,
   describeConnectionStatus,
@@ -21,6 +28,7 @@ import {
   encodeBase64Url,
   fromProtocolError,
   pairMobileWithQr,
+  parseBridgePayload,
   parseErrorCode,
   parseManualEndpoint,
   parsePairingUri,
@@ -31,6 +39,9 @@ import {
   type AgentQuestion,
   type AgentSessionSummary,
   type BiometricPolicyMode,
+  type BridgeProviderInfo,
+  type BridgedSessionSummary,
+  type ChatTranscriptItem,
   type ConnectionEndpoint,
   type DiagnosticReport,
   type DiscoveredHost,
@@ -43,6 +54,7 @@ import {
   type NonVpnNetworkMonitor,
   type NotificationPreferences,
   type QuestionDraft,
+  type QueuedPromptInfo,
 } from '@freerein/connectivity';
 import {
   authenticateBiometric,
@@ -99,7 +111,16 @@ export interface SessionSnapshot {
   readonly pendingPermission: PendingPermissionModal | null;
   readonly consoleLines: string[];
   readonly activeSessionId: string | null;
+  readonly selectedProjectId: string | null;
   readonly sessions: readonly AgentSessionSummary[];
+  readonly bridgedProviders: readonly BridgeProviderInfo[];
+  readonly bridgedSessions: readonly BridgedSessionSummary[];
+  readonly allBridgedSessions: readonly BridgedSessionSummary[];
+  readonly activeBridgedSession: BridgedSessionSummary | null;
+  readonly activeChatItems: readonly ChatTranscriptItem[];
+  readonly activeQueuedPrompts: readonly QueuedPromptInfo[];
+  readonly hasMoreChatHistory: boolean;
+  readonly loadingHistory: boolean;
   readonly availableAgents: readonly AgentCapabilityInfo[];
   readonly availableProjects: readonly AvailableProjectItem[];
   readonly activeEvents: readonly AgentActivityEvent[];
@@ -141,6 +162,7 @@ export class MobileSessionController {
   private readonly resumeCursor = new ResumeCursorTracker(Date.now());
   private readonly creditGrantor = new StreamCreditGrantor();
   private readonly activityStore = new ActivityFeedStore();
+  private readonly bridgeStore = new BridgeChatStore();
   private readonly questionStore = new QuestionTabsStore();
   private readonly structuredSessions = new Set<string>();
   private readonly socketFactory = createRuntimeWebSocketFactory(
@@ -155,6 +177,11 @@ export class MobileSessionController {
   private pendingPermission: PendingPermissionModal | null = null;
   private consoleLines: string[] = [];
   private activeSessionId: string | null = null;
+  private activeBridgedSessionId: string | null = null;
+  private selectedProjectId: string | null = null;
+  private pendingCreatedBridgeProject: string | null = null;
+  private loadingHistory = false;
+  private bridgedProviders: BridgeProviderInfo[] = [];
   private sessions: AgentSessionSummary[] = [];
   private availableAgents: AgentCapabilityInfo[] = [];
   private availableProjects: AvailableProjectItem[] = [];
@@ -206,6 +233,14 @@ export class MobileSessionController {
       ...(this.lastDiagnostic ? {lastDiagnostic: this.lastDiagnostic} : {}),
     });
 
+    const effectiveProject = this.selectedProjectId ?? this.availableProjects[0]?.projectId ?? null;
+    const bridgedForProject = effectiveProject
+      ? this.bridgeStore.getSessions(effectiveProject)
+      : this.bridgeStore.getSessions();
+    const activeBridged = this.activeBridgedSessionId
+      ? (this.bridgeStore.getSession(this.activeBridgedSessionId) ?? null)
+      : null;
+
     return {
       pairedPc: this.pairedPc,
       connected: this.channel !== null,
@@ -222,7 +257,20 @@ export class MobileSessionController {
       pendingPermission: this.pendingPermission,
       consoleLines: this.consoleLines,
       activeSessionId: this.activeSessionId,
+      selectedProjectId: effectiveProject,
       sessions: this.sessions,
+      bridgedProviders: this.bridgedProviders.length > 0 ? this.bridgedProviders : this.bridgeStore.getProviders(),
+      bridgedSessions: bridgedForProject,
+      allBridgedSessions: this.bridgeStore.getSessions(),
+      activeBridgedSession: activeBridged,
+      activeChatItems: this.activeBridgedSessionId ? this.bridgeStore.getItems(this.activeBridgedSessionId) : [],
+      activeQueuedPrompts: this.activeBridgedSessionId
+        ? this.bridgeStore.getQueuedPrompts(this.activeBridgedSessionId)
+        : [],
+      hasMoreChatHistory: this.activeBridgedSessionId
+        ? this.bridgeStore.hasMoreHistory(this.activeBridgedSessionId)
+        : false,
+      loadingHistory: this.loadingHistory,
       availableAgents: this.availableAgents,
       availableProjects: this.availableProjects,
       activeEvents: this.activeSessionId ? this.activityStore.getEvents(this.activeSessionId) : [],
@@ -640,14 +688,138 @@ export class MobileSessionController {
     try {
       await this.channel.send('agent.list', {}, `al-${Date.now()}`);
       await this.channel.send('project.list', {}, `pl-${Date.now()}`);
-      await this.channel.send(
-        'session.read',
-        this.activeSessionId ? {sessionId: this.activeSessionId} : {},
-        `sr-${Date.now()}`,
-      );
+      await this.channel.send('session.read', buildListBridgedSessionsRequest(), `bl-${Date.now()}`);
+      if (this.activeBridgedSessionId) {
+        await this.channel.send(
+          'session.read',
+          buildSubscribeSessionRequest(this.activeBridgedSessionId, {limit: 80}),
+          `bs-${Date.now()}`,
+        );
+      } else {
+        await this.channel.send(
+          'session.read',
+          this.activeSessionId ? {sessionId: this.activeSessionId} : {},
+          `sr-${Date.now()}`,
+        );
+      }
     } catch {
       // Ignore sync race if channel closed concurrently.
     }
+  }
+
+  selectProject(projectId: string): void {
+    this.selectedProjectId = projectId;
+    this.emit();
+    if (this.channel) {
+      void this.channel
+        .send('session.read', buildListBridgedSessionsRequest(projectId), `bl-${Date.now()}`)
+        .catch(() => {});
+    }
+  }
+
+  async refreshBridgedSessions(projectId?: string): Promise<void> {
+    if (!this.channel) return;
+    await this.channel.send('project.list', {}, `pl-${Date.now()}`);
+    await this.channel.send(
+      'session.read',
+      buildListBridgedSessionsRequest(projectId ?? undefined),
+      `bl-${Date.now()}`,
+    );
+  }
+
+  async openBridgedSession(sessionId: string): Promise<void> {
+    const prev = this.activeBridgedSessionId;
+    if (prev && prev !== sessionId && this.channel) {
+      void this.channel
+        .send('session.read', buildUnsubscribeSessionRequest(prev), `bu-${Date.now()}`)
+        .catch(() => {});
+    }
+    this.activeBridgedSessionId = sessionId;
+    this.activeSessionId = sessionId;
+    this.loadingHistory = true;
+    const summary = this.bridgeStore.getSession(sessionId);
+    if (summary?.projectId) {
+      this.selectedProjectId = summary.projectId;
+    }
+    this.emit();
+    if (this.channel) {
+      try {
+        await this.channel.send(
+          'session.read',
+          buildSubscribeSessionRequest(sessionId, {limit: 80}),
+          `bs-${Date.now()}`,
+        );
+      } catch {
+        this.loadingHistory = false;
+        this.emit();
+      }
+    } else {
+      this.loadingHistory = false;
+      this.emit();
+    }
+  }
+
+  async loadOlderChatHistory(): Promise<void> {
+    if (!this.channel || !this.activeBridgedSessionId || this.loadingHistory) return;
+    const items = this.bridgeStore.getItems(this.activeBridgedSessionId);
+    if (items.length === 0) return;
+    const minSeq = items[0]!.sequence;
+    this.loadingHistory = true;
+    this.emit();
+    try {
+      await this.channel.send(
+        'session.read',
+        buildSessionHistoryRequest(this.activeBridgedSessionId, {beforeSequence: minSeq, limit: 60}),
+        `bh-${Date.now()}`,
+      );
+    } catch {
+      this.loadingHistory = false;
+      this.emit();
+    }
+  }
+
+  async startBridgedSession(
+    providerId: string,
+    projectId: string,
+    options?: {prompt?: string; title?: string},
+  ): Promise<boolean> {
+    if (!this.channel) {
+      this.statusMessage = 'Connect to your computer first';
+      this.emit();
+      return false;
+    }
+    if (!(await this.ensureBiometric('session_command'))) return false;
+    const targetProject = projectId || this.selectedProjectId || '';
+    if (!targetProject) {
+      this.statusMessage = 'Select an approved project folder first';
+      this.emit();
+      return false;
+    }
+    this.selectedProjectId = targetProject;
+    this.pendingCreatedBridgeProject = targetProject;
+    this.loadingHistory = true;
+    this.statusMessage = 'Starting new session on PC…';
+    this.emit();
+    try {
+      const payload = buildStartBridgedSessionRequest(providerId, targetProject, options);
+      await this.channel.send('agent.start', payload, `bsn-${Date.now()}`);
+      return true;
+    } catch (err) {
+      this.pendingCreatedBridgeProject = null;
+      this.loadingHistory = false;
+      this.statusMessage = `Could not start session: ${err instanceof Error ? err.message : String(err)}`;
+      this.emit();
+      return false;
+    }
+  }
+
+  async cancelQueuedPrompt(sessionId: string, queueId: string): Promise<void> {
+    if (!this.channel) return;
+    await this.channel.send(
+      'session.read',
+      buildCancelQueuedPromptRequest(sessionId, queueId),
+      `bq-${Date.now()}`,
+    );
   }
 
   async sendPing(): Promise<void> {
@@ -685,7 +857,7 @@ export class MobileSessionController {
 
   async sendPrompt(text: string): Promise<void> {
     if (!this.channel || !this.activeSessionId) {
-      this.statusMessage = 'Start or select an active session first';
+      this.statusMessage = 'Select or start a session first';
       this.emit();
       return;
     }
@@ -696,6 +868,17 @@ export class MobileSessionController {
     }
     if (!(await this.ensureBiometric('session_command'))) return;
     await this.channel.send('agent.prompt', {sessionId: this.activeSessionId, text}, `pr-${Date.now()}`);
+
+    if (this.activeBridgedSessionId === this.activeSessionId) {
+      const active = this.bridgeStore.getSession(this.activeSessionId);
+      this.statusMessage =
+        active?.runState === 'running'
+          ? 'Prompt queued — will send automatically when the current turn finishes'
+          : 'Prompt sent to your PC agent';
+      this.emit();
+      return;
+    }
+
     this.activityStore.addEvent({
       id: `local-user-${Date.now()}`,
       sessionId: this.activeSessionId,
@@ -855,6 +1038,9 @@ export class MobileSessionController {
     await this.disconnect(true);
     this.pairedPc = null;
     this.activeSessionId = null;
+    this.activeBridgedSessionId = null;
+    this.selectedProjectId = null;
+    this.bridgedProviders = [];
     this.sessions = [];
     this.consoleLines = [];
     this.lastDiagnostic = null;
@@ -925,9 +1111,25 @@ export class MobileSessionController {
           if (Array.isArray(msg.body.adapters)) {
             this.availableAgents = msg.body.adapters as AgentCapabilityInfo[];
           }
+          if (Array.isArray(msg.body.providers)) {
+            this.bridgedProviders = msg.body.providers as BridgeProviderInfo[];
+          }
         } else if (msg.kind === 'session.status') {
-          if (msg.body.type === 'project_list' && Array.isArray(msg.body.projects)) {
+          const bridgePayload = parseBridgePayload(msg.body);
+          if (bridgePayload) {
+            this.bridgeStore.applyPayload(bridgePayload);
+            if (bridgePayload.type === 'bridged_sessions') {
+              if (bridgePayload.providers.length > 0) {
+                this.bridgedProviders = [...bridgePayload.providers];
+              }
+            } else if (bridgePayload.type === 'chat_history') {
+              this.loadingHistory = false;
+            }
+          } else if (msg.body.type === 'project_list' && Array.isArray(msg.body.projects)) {
             this.availableProjects = msg.body.projects as AvailableProjectItem[];
+            if (!this.selectedProjectId && this.availableProjects.length > 0) {
+              this.selectedProjectId = this.availableProjects[0]!.projectId;
+            }
           } else if (msg.body.type === 'session_snapshot') {
             if (Array.isArray(msg.body.sessions)) {
               this.sessions = msg.body.sessions as AgentSessionSummary[];
@@ -974,6 +1176,31 @@ export class MobileSessionController {
             }
           }
         } else if (msg.kind === 'agent.response') {
+          const bridgePayload = parseBridgePayload(msg.body);
+          if (bridgePayload) {
+            const prevRunState =
+              bridgePayload.type === 'session_updated'
+                ? this.bridgeStore.getSession(bridgePayload.session.sessionId)?.runState
+                : undefined;
+            this.bridgeStore.applyPayload(bridgePayload);
+            if (bridgePayload.type === 'session_updated') {
+              const s = bridgePayload.session;
+              if (
+                this.pendingCreatedBridgeProject &&
+                s.source === 'freerein' &&
+                s.projectId === this.pendingCreatedBridgeProject
+              ) {
+                this.pendingCreatedBridgeProject = null;
+                this.activeBridgedSessionId = s.sessionId;
+                this.activeSessionId = s.sessionId;
+                this.loadingHistory = false;
+                this.statusMessage = 'Session started on PC';
+              }
+              if (prevRunState === 'running' && s.runState === 'idle') {
+                this.emitNotification('completed', {sessionId: s.sessionId});
+              }
+            }
+          } else {
           const rType = msg.body.type;
           if (rType === 'activity' && msg.body.event && typeof msg.body.event === 'object') {
             const ev = msg.body.event as AgentActivityEvent;
@@ -999,6 +1226,7 @@ export class MobileSessionController {
             const st = String(msg.body.status ?? 'answered') as AgentQuestion['status'] | 'error';
             const message = typeof msg.body.message === 'string' ? msg.body.message : null;
             this.questionStore.applyRemoteState(msg.body.questionId, st, message);
+          }
           }
         } else if (msg.kind === 'agent.stream') {
           const sid = typeof msg.body.sessionId === 'string' ? msg.body.sessionId : null;

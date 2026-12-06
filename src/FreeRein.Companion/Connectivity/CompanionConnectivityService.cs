@@ -33,6 +33,21 @@ public sealed class CompanionOptions
 
     /// <summary>Optional path override for the Google Antigravity CLI (<c>agy.exe</c>).</summary>
     public string? AntigravityExecutable { get; set; }
+
+    /// <summary>Optional path override for the Antigravity conversation brain directory (<c>~/.gemini/antigravity/brain</c>).</summary>
+    public string? AntigravityBrainDirectory { get; set; }
+
+    /// <summary>Optional path override for the Claude Code CLI binary.</summary>
+    public string? ClaudeExecutable { get; set; }
+
+    /// <summary>Optional path override for the Claude Code projects directory (<c>~/.claude/projects</c>).</summary>
+    public string? ClaudeProjectsDirectory { get; set; }
+
+    /// <summary>Optional path override for the OpenAI Codex CLI binary.</summary>
+    public string? CodexExecutable { get; set; }
+
+    /// <summary>Optional path override for the OpenAI Codex sessions directory (<c>~/.codex/sessions</c>).</summary>
+    public string? CodexSessionsDirectory { get; set; }
 }
 
 /// <summary>

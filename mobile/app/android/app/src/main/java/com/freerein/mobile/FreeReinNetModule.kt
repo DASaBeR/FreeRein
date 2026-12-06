@@ -1,5 +1,7 @@
 package com.freerein.mobile
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -45,6 +47,12 @@ class FreeReinNetModule(private val ctx: ReactApplicationContext) : ReactContext
   }
 
   private fun emit(event: String, data: WritableMap) = ctx.emitDeviceEvent(event, data)
+
+  @ReactMethod
+  fun copyToClipboard(text: String) {
+    val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText("FreeRein", text))
+  }
 
   @ReactMethod
   fun setPins(pins: ReadableMap) {

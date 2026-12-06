@@ -1,5 +1,6 @@
 using System.Net;
 using FreeRein.Companion.Adapters;
+using FreeRein.Companion.Bridge;
 using FreeRein.Companion.Connectivity;
 using FreeRein.Companion.Models;
 using FreeRein.Companion.Storage;
@@ -95,6 +96,73 @@ public sealed class Program
             return new NotificationPreferencesStore(opts.DataDir);
         });
         builder.Services.AddSingleton(_ => new PeerStreamBridge());
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            return new BridgedSessionMetadataStore(opts.DataDir);
+        });
+        builder.Services.AddSingleton<SessionPromptScheduler>();
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            bool isTesting = sp.GetRequiredService<IHostEnvironment>().IsEnvironment("Testing");
+            var bridgeOpts = new AntigravityBridgeOptions
+            {
+                ExecutablePath = opts.AntigravityExecutable,
+                BrainDirectory = string.IsNullOrWhiteSpace(opts.AntigravityBrainDirectory)
+                    ? new AntigravityBridgeOptions().BrainDirectory
+                    : opts.AntigravityBrainDirectory!,
+                AdditionalBrainDirectories = isTesting ? [] : null,
+                EnableCliConversationList = !isTesting,
+                ConversationServiceAddress = isTesting ? string.Empty : null,
+                ConversationServiceCsrfToken = isTesting ? string.Empty : null,
+            };
+            return new AntigravitySessionBridgeProvider(
+                sp.GetRequiredService<BridgedSessionMetadataStore>(),
+                bridgeOpts);
+        });
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            bool isTesting = sp.GetRequiredService<IHostEnvironment>().IsEnvironment("Testing");
+            var claudeOpts = new ClaudeCodeBridgeOptions
+            {
+                ExecutablePath = opts.ClaudeExecutable,
+                ProjectsDirectory = !string.IsNullOrWhiteSpace(opts.ClaudeProjectsDirectory)
+                    ? opts.ClaudeProjectsDirectory!
+                    : (isTesting ? Path.Combine(opts.DataDir, "_test-claude-projects") : new ClaudeCodeBridgeOptions().ProjectsDirectory),
+            };
+            return new ClaudeCodeSessionBridgeProvider(
+                sp.GetRequiredService<BridgedSessionMetadataStore>(),
+                claudeOpts);
+        });
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            bool isTesting = sp.GetRequiredService<IHostEnvironment>().IsEnvironment("Testing");
+            var codexOpts = new CodexBridgeOptions
+            {
+                ExecutablePath = opts.CodexExecutable,
+                SessionsDirectory = !string.IsNullOrWhiteSpace(opts.CodexSessionsDirectory)
+                    ? opts.CodexSessionsDirectory!
+                    : (isTesting ? Path.Combine(opts.DataDir, "_test-codex-sessions") : new CodexBridgeOptions().SessionsDirectory),
+            };
+            return new CodexSessionBridgeProvider(
+                sp.GetRequiredService<BridgedSessionMetadataStore>(),
+                codexOpts);
+        });
+        builder.Services.AddSingleton(sp =>
+        {
+            var coordinator = new SessionBridgeCoordinator(
+                sp.GetRequiredService<ProjectRegistry>(),
+                sp.GetRequiredService<PeerStreamBridge>(),
+                sp.GetRequiredService<BridgedSessionMetadataStore>(),
+                sp.GetRequiredService<SessionPromptScheduler>());
+            coordinator.RegisterProvider(sp.GetRequiredService<AntigravitySessionBridgeProvider>());
+            coordinator.RegisterProvider(sp.GetRequiredService<ClaudeCodeSessionBridgeProvider>());
+            coordinator.RegisterProvider(sp.GetRequiredService<CodexSessionBridgeProvider>());
+            return coordinator;
+        });
 
         builder.Services.AddSingleton(sp =>
         {
@@ -146,18 +214,20 @@ public sealed class Program
                 sp.GetRequiredService<ProjectRegistry>(),
                 sp.GetRequiredService<IPairPolicyStore>(),
                 sp.GetRequiredService<QuestionRequestTracker>(),
-                sp.GetRequiredService<SessionActivityStore>());
+                sp.GetRequiredService<SessionActivityStore>(),
+                sp.GetRequiredService<SessionBridgeCoordinator>());
             return router;
         });
 
         builder.Services.AddSingleton<IMessageRouter>(sp =>
         {
             AgentAdapterRegistry reg = sp.GetRequiredService<AgentAdapterRegistry>();
+            SessionBridgeCoordinator bridge = sp.GetRequiredService<SessionBridgeCoordinator>();
             return new AuthorizedMessageRouter(
                 sp.GetRequiredService<MessageRouter>(),
                 sp.GetRequiredService<IPairPolicyStore>(),
                 sp.GetRequiredService<IAuditLog>(),
-                sessionProjectResolver: reg.ResolveProjectId);
+                sessionProjectResolver: sid => reg.ResolveProjectId(sid) ?? bridge.ResolveProjectId(sid));
         });
 
         builder.Services.AddSingleton(sp => new QrPairingService(
@@ -167,15 +237,20 @@ public sealed class Program
         builder.Services.AddSingleton(sp =>
         {
             PendingSasCoordinator sas = sp.GetRequiredService<PendingSasCoordinator>();
-            PeerStreamBridge bridge = sp.GetRequiredService<PeerStreamBridge>();
+            PeerStreamBridge streamBridge = sp.GetRequiredService<PeerStreamBridge>();
+            SessionBridgeCoordinator sessionBridge = sp.GetRequiredService<SessionBridgeCoordinator>();
             return new CompanionSessionHost(
                 sp.GetRequiredService<DeviceIdentity>(),
                 sp.GetRequiredService<IPairStore>(),
                 sp.GetRequiredService<QrPairingService>(),
                 sp.GetRequiredService<IMessageRouter>(),
                 sas.ConfirmSasAsync,
-                onSessionAttached: bridge.AttachChannel,
-                onSessionDetached: bridge.DetachChannel);
+                onSessionAttached: streamBridge.AttachChannel,
+                onSessionDetached: deviceId =>
+                {
+                    streamBridge.DetachChannel(deviceId);
+                    _ = sessionBridge.DetachPeerAsync(deviceId);
+                });
         });
 
         builder.Services.AddSingleton<CompanionConnectivityService>();
@@ -207,6 +282,7 @@ public sealed class Program
             DeviceIdentity id,
             IPairStore pairs,
             AgentAdapterRegistry reg,
+            SessionBridgeCoordinator bridge,
             AppendOnlyAuditLog audit,
             CompanionConnectivityService conn,
             CancellationToken ct) =>
@@ -236,6 +312,7 @@ public sealed class Program
                         note = i.StatusNote,
                     }),
                 adapters = reg.ListCapabilities(),
+                bridgeProviders = bridge.ListProviders(),
                 auditSegments = audit.SegmentCount,
                 firewallHints = net?.Hints.Select(h => new { h.Code, h.Title, h.Message, h.SuggestedAction }),
                 boundFirewall = net?.BoundEndpoints.Select(b => new
@@ -327,7 +404,15 @@ public sealed class Program
             return policy is null ? Results.NotFound() : Results.Ok(policy);
         });
 
-        app.MapPut("/api/policies/{deviceId}", async (string deviceId, PairPolicyUpdateRequest req, IPairPolicyStore store, CancellationToken ct) =>
+        app.MapPut("/api/policies/{deviceId}", async (
+            string deviceId,
+            PairPolicyUpdateRequest req,
+            IPairPolicyStore store,
+            ProjectRegistry projects,
+            SessionBridgeCoordinator bridge,
+            PeerStreamBridge streamBridge,
+            CompanionConnectivityService conn,
+            CancellationToken ct) =>
         {
             var policy = new PairPolicy
             {
@@ -340,6 +425,45 @@ public sealed class Program
                 MayReadSessions = req.MayReadSessions,
             };
             await store.SetPolicyAsync(policy, ct).ConfigureAwait(false);
+
+            // If this phone is currently connected, push updated project list & bridged sessions immediately.
+            if (conn.ActiveDeviceIds.Contains(deviceId))
+            {
+                IReadOnlyList<RegisteredProject> allProjects = await projects.ListAsync(ct).ConfigureAwait(false);
+                RegisteredProject[] allowed = allProjects
+                    .Where(p => policy.AllowedProjects.Contains(p.ProjectId))
+                    .ToArray();
+                await streamBridge.EnqueueSessionStatusAsync(
+                    deviceId,
+                    corr: null,
+                    new
+                    {
+                        type = "project_list",
+                        projects = allowed.Select(p => new
+                        {
+                            projectId = p.ProjectId,
+                            displayName = p.DisplayName ?? p.ProjectId,
+                        }),
+                    },
+                    ct).ConfigureAwait(false);
+
+                if (policy.MayReadSessions)
+                {
+                    IReadOnlyList<BridgedSessionSummary> discovered = await bridge.DiscoverSessionsAsync(
+                        projectIdFilter: null,
+                        providerIdFilter: null,
+                        allowedProjects: policy.AllowedProjects,
+                        cancellationToken: ct).ConfigureAwait(false);
+                    await streamBridge.EnqueueBridgedSessionsAsync(
+                        deviceId,
+                        corr: null,
+                        projectId: null,
+                        discovered,
+                        bridge.ListProviders(),
+                        ct).ConfigureAwait(false);
+                }
+            }
+
             return Results.Ok(policy);
         });
 
@@ -574,6 +698,62 @@ public sealed class Program
         app.MapGet("/api/projects", async (ProjectRegistry projects, CancellationToken ct) =>
             Results.Ok(await projects.ListAsync(ct).ConfigureAwait(false)));
 
+        app.MapGet("/api/bridge/providers", (SessionBridgeCoordinator bridge) =>
+            Results.Ok(bridge.ListProviders()));
+
+        app.MapGet("/api/bridge/sessions", async (
+            string? projectId,
+            string? providerId,
+            SessionBridgeCoordinator bridge,
+            CancellationToken ct) =>
+        {
+            IReadOnlyList<BridgedSessionSummary> sessions = await bridge.DiscoverSessionsAsync(
+                projectIdFilter: projectId,
+                providerIdFilter: providerId,
+                allowedProjects: null,
+                cancellationToken: ct).ConfigureAwait(false);
+            return Results.Ok(sessions);
+        });
+
+        app.MapPost("/api/bridge/sessions/{sessionId}/link", async (
+            string sessionId,
+            LinkBridgedSessionRequest req,
+            ProjectRegistry projects,
+            BridgedSessionMetadataStore metadataStore,
+            SessionBridgeCoordinator bridge,
+            CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.ProjectId))
+            {
+                return Results.BadRequest(new { error = "ProjectId is required." });
+            }
+
+            RegisteredProject? project = await projects.GetAsync(req.ProjectId, ct).ConfigureAwait(false);
+            if (project is null)
+            {
+                return Results.BadRequest(new { error = $"Project '{req.ProjectId}' is not registered." });
+            }
+
+            (ISessionBridgeProvider Provider, BridgedSessionSummary Summary)? resolved =
+                await bridge.ResolveSessionAsync(sessionId, ct).ConfigureAwait(false);
+            if (resolved is null)
+            {
+                return Results.NotFound(new { error = "Bridged session was not found." });
+            }
+
+            await metadataStore.UpsertAsync(
+                new BridgedSessionLink(
+                    sessionId,
+                    resolved.Value.Provider.ProviderId,
+                    project.ProjectId,
+                    resolved.Value.Summary.Source,
+                    resolved.Value.Summary.CreatedAtUtc,
+                    req.Title),
+                ct).ConfigureAwait(false);
+
+            return Results.Ok(new { sessionId, projectId = project.ProjectId, linked = true });
+        });
+
         app.MapPut("/api/projects/{projectId}", async (string projectId, ProjectUpsertRequest req, ProjectRegistry projects, CancellationToken ct) =>
         {
             try
@@ -700,4 +880,7 @@ public sealed class Program
 
     /// <summary>Request payload for approving or denying a pending permission request locally.</summary>
     public sealed record LocalPermissionDecisionRequest(string Decision, string? Scope = "once");
+
+    /// <summary>Request payload for explicitly linking an external PC conversation to an approved workspace folder.</summary>
+    public sealed record LinkBridgedSessionRequest(string ProjectId, string? Title = null);
 }

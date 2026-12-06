@@ -36,6 +36,15 @@ export function setRelaySpkiPins(pinsByHost: Record<string, string>): void {
   FreeReinNet.setPins(pinsByHost);
 }
 
+/** Copies plain text (such as a code block) to the Android system clipboard. */
+export function copyTextToClipboard(text: string): void {
+  try {
+    FreeReinNet?.copyToClipboard?.(text);
+  } catch {
+    // Best-effort clipboard copy.
+  }
+}
+
 /** Triggers Android BiometricPrompt / device credential unlock. */
 export async function authenticateBiometric(title: string, subtitle: string): Promise<boolean> {
   return Boolean(await FreeReinBiometric.authenticate(title, subtitle));

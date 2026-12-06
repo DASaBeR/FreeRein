@@ -178,6 +178,185 @@ public sealed class PeerStreamBridge : IDisposable
         CancellationToken cancellationToken = default) =>
         EnqueueInteractiveJsonAsync(peerDeviceId, "session.status", corr, body, cancellationToken);
 
+    /// <summary>
+    /// Enqueues a <c>bridged_sessions</c> list over one or more <c>session.status</c> frames
+    /// so large session lists never exceed <see cref="ProtocolConstants.MaxInnerMessageBytes"/>.
+    /// </summary>
+    public async ValueTask EnqueueBridgedSessionsAsync(
+        string peerDeviceId,
+        string? corr,
+        string? projectId,
+        IReadOnlyList<BridgedSessionSummary> sessions,
+        IReadOnlyList<BridgeProviderInfo> providers,
+        CancellationToken cancellationToken = default)
+    {
+        const int TargetChunkBytes = 38 * 1024;
+        List<List<BridgedSessionSummary>> chunks = [];
+        List<BridgedSessionSummary> current = [];
+        int currentEstimate = 0;
+
+        foreach (BridgedSessionSummary session in sessions)
+        {
+            BridgedSessionSummary bounded = session with
+            {
+                Title = BoundText(session.Title, 160),
+                LastPreview = session.LastPreview is null ? null : BoundText(session.LastPreview, 160),
+            };
+            int itemBytes = JsonSerializer.SerializeToUtf8Bytes(bounded, CamelJson).Length;
+            if (current.Count > 0 && currentEstimate + itemBytes > TargetChunkBytes)
+            {
+                chunks.Add(current);
+                current = [];
+                currentEstimate = 0;
+            }
+
+            current.Add(bounded);
+            currentEstimate += itemBytes;
+        }
+
+        if (current.Count > 0 || chunks.Count == 0)
+        {
+            chunks.Add(current);
+        }
+
+        for (int i = 0; i < chunks.Count; i++)
+        {
+            object payload = new
+            {
+                type = "bridged_sessions",
+                projectId,
+                sessions = chunks[i],
+                providers = i == 0 ? providers : Array.Empty<BridgeProviderInfo>(),
+                chunkIndex = i,
+                chunkCount = chunks.Count,
+            };
+            await EnqueueInteractiveJsonAsync(
+                peerDeviceId,
+                "session.status",
+                i == 0 ? corr : null,
+                payload,
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Enqueues a single bridged <see cref="ChatTranscriptItem"/> update over protocol v1 <c>agent.response</c>,
+    /// bounding long strings safely under the protocol v1 32 KiB per-string cap.
+    /// </summary>
+    public ValueTask EnqueueChatItemAsync(
+        string peerDeviceId,
+        string sessionId,
+        ChatTranscriptItem item,
+        string? runState = null,
+        CancellationToken cancellationToken = default)
+    {
+        ChatTranscriptItem bounded = BoundChatItemForWire(item);
+        object payload = new { type = "chat_item", sessionId, item = bounded, runState };
+        return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", null, payload, cancellationToken);
+    }
+
+    /// <summary>
+    /// Enqueues a bounded <see cref="BridgedSessionHistoryPage"/> over one or more <c>session.status</c>
+    /// (<c>type = "chat_history"</c>) messages so every frame stays safely below <see cref="ProtocolConstants.MaxInnerMessageBytes"/>.
+    /// </summary>
+    public async ValueTask EnqueueChatHistoryAsync(
+        string peerDeviceId,
+        string? corr,
+        BridgedSessionHistoryPage page,
+        CancellationToken cancellationToken = default)
+    {
+        const int TargetChunkBytes = 40 * 1024;
+        List<List<ChatTranscriptItem>> chunks = [];
+        List<ChatTranscriptItem> current = [];
+        int currentEstimate = 0;
+
+        foreach (ChatTranscriptItem raw in page.Items)
+        {
+            ChatTranscriptItem bounded = BoundChatItemForWire(raw);
+            int itemBytes = JsonSerializer.SerializeToUtf8Bytes(bounded, CamelJson).Length;
+            if (current.Count > 0 && currentEstimate + itemBytes > TargetChunkBytes)
+            {
+                chunks.Add(current);
+                current = [];
+                currentEstimate = 0;
+            }
+
+            current.Add(bounded);
+            currentEstimate += itemBytes;
+        }
+
+        if (current.Count > 0 || chunks.Count == 0)
+        {
+            chunks.Add(current);
+        }
+
+        for (int i = 0; i < chunks.Count; i++)
+        {
+            object payload = new
+            {
+                type = "chat_history",
+                session = page.Session,
+                items = chunks[i],
+                hasMore = page.HasMore,
+                totalCount = page.TotalCount,
+                queuedPrompts = page.QueuedPrompts,
+                chunkIndex = i,
+                chunkCount = chunks.Count,
+            };
+            await EnqueueInteractiveJsonAsync(
+                peerDeviceId,
+                "session.status",
+                i == 0 ? corr : null,
+                payload,
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Enqueues a Smart Queue state transition over protocol v1 <c>agent.response</c>.</summary>
+    public ValueTask EnqueueQueueStateAsync(
+        string peerDeviceId,
+        string sessionId,
+        IReadOnlyList<QueuedPromptInfo> queuedPrompts,
+        string runState,
+        CancellationToken cancellationToken = default)
+    {
+        object payload = new { type = "queue_state", sessionId, queuedPrompts, runState };
+        return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", null, payload, cancellationToken);
+    }
+
+    /// <summary>Enqueues a bridged session summary update over protocol v1 <c>agent.response</c>.</summary>
+    public ValueTask EnqueueSessionUpdatedAsync(
+        string peerDeviceId,
+        BridgedSessionSummary session,
+        CancellationToken cancellationToken = default)
+    {
+        object payload = new { type = "session_updated", session };
+        return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", null, payload, cancellationToken);
+    }
+
+    /// <summary>Bounds individual chat item strings so JSON escaping never exceeds v1 limits.</summary>
+    public static ChatTranscriptItem BoundChatItemForWire(ChatTranscriptItem item)
+    {
+        const int MaxMarkdownChars = 16_000;
+        const int MaxToolFieldChars = 6_000;
+        return item with
+        {
+            Markdown = BoundText(item.Markdown, MaxMarkdownChars),
+            ToolInput = item.ToolInput is null ? null : BoundText(item.ToolInput, MaxToolFieldChars),
+            ToolOutput = item.ToolOutput is null ? null : BoundText(item.ToolOutput, MaxToolFieldChars),
+        };
+    }
+
+    private static string BoundText(string text, int maxChars)
+    {
+        if (text.Length <= maxChars)
+        {
+            return text;
+        }
+
+        return string.Concat(text.AsSpan(0, maxChars), "\n… [truncated for mobile stream]");
+    }
+
     private async ValueTask EnqueueInteractiveJsonAsync(
         string peerDeviceId,
         string kind,

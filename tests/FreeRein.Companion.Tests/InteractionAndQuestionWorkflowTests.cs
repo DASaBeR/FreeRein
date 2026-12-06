@@ -125,19 +125,24 @@ public sealed class InteractionAndQuestionWorkflowTests : IDisposable
         await using var factory = new UxTestFactory(tempDir);
         using HttpClient http = factory.CreateClient();
 
-        // 1. Warm light-first UI assets load cleanly and have no duplicate projId bug.
+        // 1. Warm light-first Pure Bridge UI loads cleanly: no PC prompt box, no chat view, no demo clutter, unique projId.
         string html = await http.GetStringAsync("/");
         Assert.Contains("FreeRein PC Companion", html, StringComparison.Ordinal);
         Assert.Equal(1, html.Split("id=\"projId\"").Length - 1);
-        Assert.Contains("role=\"tablist\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"bridgedSessionsBody\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"providersMatrixBody\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("composerInput", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("activityStream", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("startGuidedDemo", html, StringComparison.Ordinal);
 
         string css = await http.GetStringAsync("/styles.css");
         Assert.Contains("#F7F4EE", css, StringComparison.Ordinal);
         Assert.Contains("#276B58", css, StringComparison.Ordinal);
         Assert.Contains("#292B27", css, StringComparison.Ordinal);
 
-        HttpResponseMessage jsResp = await http.GetAsync("/app.js");
-        Assert.Equal(HttpStatusCode.OK, jsResp.StatusCode);
+        string js = await http.GetStringAsync("/app.js");
+        Assert.Contains("/api/bridge/sessions", js, StringComparison.Ordinal);
+        Assert.DoesNotContain("sendSessionMessage", js, StringComparison.Ordinal);
 
         // 2. Start local Interactive Demo session
         HttpResponseMessage startResp = await http.PostAsJsonAsync("/api/sessions", new
