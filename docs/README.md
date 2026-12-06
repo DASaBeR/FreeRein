@@ -22,9 +22,10 @@ As a result:
 | 4 | [security/device-pairing-and-key-management.md](security/device-pairing-and-key-management.md) | Device identity, QR pairing, key storage, rotation, revocation |
 | 5 | [protocol/connectivity-protocol.md](protocol/connectivity-protocol.md) | Framing, envelope, handshake, message kinds, lifecycle, limits |
 | 6 | [deployment/self-hosted-relay.md](deployment/self-hosted-relay.md) | Planned Relay deployment with Docker Compose, configuration, operations |
-| 7 | [implementation/connectivity-roadmap.md](implementation/connectivity-roadmap.md) | Phases 0–6 (each split into a Sonnet 5.5 and an Opus 5.5 section, with a model plan), exit criteria, test matrix, risks, open questions, progress log and handoff notes |
-| 8 | [implementation/connectivity-spike-results.md](implementation/connectivity-spike-results.md) | Phase 0.5 connectivity spike: what was measured on a real phone and real networks |
-| 9 | [implementation/native-crypto-gate-results.md](implementation/native-crypto-gate-results.md) | Phase 1A native crypto module measurements and the recommended module |
+| 7 | [implementation/connectivity-roadmap.md](implementation/connectivity-roadmap.md) | Phases 0–6 (connectivity core, completed 2026-12-06), exit criteria, test matrix, risks, open questions, progress log and handoff notes |
+| 8 | [implementation/product-delivery-plan.md](implementation/product-delivery-plan.md) | Phases 7–9: 3-step delivery plan for the live Windows PC Companion, production Android Mobile app, and Linux VM Relay verification / network matrix / CI |
+| 9 | [implementation/connectivity-spike-results.md](implementation/connectivity-spike-results.md) | Phase 0.5 connectivity spike: what was measured on a real phone and real networks |
+| 10 | [implementation/native-crypto-gate-results.md](implementation/native-crypto-gate-results.md) | Phase 1A native crypto module measurements and the recommended module |
 
 ## Status legend
 

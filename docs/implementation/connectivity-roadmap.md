@@ -764,6 +764,16 @@ Two sections. The policy comes first because everything the UI shows depends on 
 
 ---
 
+## Next phases (Phases 7–9): Product Delivery
+
+Phases 0–6 (the connectivity core, Relay, reliability, security hardening, pair policy, audit log, and initial Companion/Mobile wiring) are complete. The next 3 delivery steps are planned in [product-delivery-plan.md](product-delivery-plan.md):
+
+- **Step 1 · Phase 7 (7A / 7B):** Live Windows PC Companion — DPAPI persistence (`DpapiKeyStore`, `DpapiPairStore`, policy file store), hosted background `KestrelWebSocketListener` + `WindowsDnsSdAdvertiser` + `WindowsFirewallDiagnostic` + Mode C `RelayClient`, local SVG QR + live SAS confirmation UI, and real child-process `LocalProcessAgentAdapter` streaming + permission forwarding.
+- **Step 2 · Phase 8 (8A / 8B):** Production Android Mobile app (`mobile/app/`, API 29+) — `react-native-quick-crypto`, Android Keystore, non-VPN network callback, mandatory SPKI pinning, biometric guard, TypeScript `RelayClient` + `SecureChannelClient`, full Pairing / Connections / Agent Console / Permission Approval screens, and real-device Redmi 9T E2E verification.
+- **Step 3 · Phase 9 (9A / 9B):** Clean Linux VM `docker compose up -d` Relay verification, full manual IPv6 & client-isolation network matrix (closing the final 2 Definition of Done items below), and GitHub Actions CI/CD pipeline.
+
+---
+
 ## Definition of Done (whole connectivity system)
 
 - [x] LAN direct connection works (Phase 2A/2B Kestrel listener, mDNS, QR pairing, KK reconnect, plus Phase 0.5 phone spike).
