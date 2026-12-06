@@ -1,5 +1,9 @@
 <div align="center">
 
+<p>
+  <img src="docs/assets/brand/github/github-banner.png" alt="FreeRein — Your AI Agents. Anywhere. Under Your Control." width="100%" />
+</p>
+
 # FreeRein
 
 **Self-hosted, end-to-end encrypted mobile remote control for AI coding agents running on your PC.**

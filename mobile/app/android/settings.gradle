@@ -5,11 +5,12 @@ rootProject.name = 'com.freerein.mobile'
 include ':app'
 includeBuild('../node_modules/@react-native/gradle-plugin')
 
-// Windows 260-char path-length workaround (Phase 1A finding): move react-native-quick-crypto CMake staging to a short path.
+// Windows 260-char path-length workaround (Phase 1A finding): move react-native-quick-crypto CMake staging to a short path on Windows only.
 gradle.beforeProject { p ->
-    if (p.name == 'react-native-quick-crypto') {
+    if (p.name == 'react-native-quick-crypto' && System.getProperty('os.name').toLowerCase().contains('windows')) {
         p.pluginManager.withPlugin('com.android.library') {
-            p.android.externalNativeBuild.cmake.buildStagingDirectory = new File('D:/.frcxx/qc-app')
+            def shortPath = new File('D:/').exists() ? 'D:/.frcxx/qc-app' : "${System.getProperty('java.io.tmpdir')}/frcxx-qc"
+            p.android.externalNativeBuild.cmake.buildStagingDirectory = new File(shortPath)
         }
     }
 }

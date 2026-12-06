@@ -1,17 +1,23 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {
+  Image,
+  KeyboardAvoidingView,
   Linking,
   Modal,
-  SafeAreaView,
+  Platform,
   ScrollView,
   StatusBar,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {
+  FREEREIN_COLORS as C,
+  FREEREIN_RADIUS as R,
   portForwardingWarning,
   type MobileDeviceIdentity,
   type NetworkAvailability,
@@ -19,8 +25,11 @@ import {
 import {createNativeNoiseCrypto} from './src/nativeCrypto';
 import {AndroidNonVpnNetworkMonitor, loadOrCreateKeystoreIdentity} from './src/nativeBridges';
 import {MobileSessionController, type SessionSnapshot} from './src/sessionController';
+import {QuestionTabs} from './src/components/QuestionTabs';
+import {ActivityFeed} from './src/components/ActivityFeed';
+import {OnboardingCard} from './src/components/OnboardingCard';
 
-type Tab = 'connect' | 'pair' | 'agents' | 'settings';
+type Tab = 'activity' | 'sessions' | 'connect' | 'settings';
 
 export default function App() {
   const crypto = useMemo(() => createNativeNoiseCrypto(), []);
@@ -34,15 +43,17 @@ export default function App() {
 
   const [qrInput, setQrInput] = useState('');
   const [endpointInput, setEndpointInput] = useState('');
-  const [agentInput, setAgentInput] = useState('claude-code');
-  const [projectInput, setProjectInput] = useState('');
+  const [selectedAgent, setSelectedAgent] = useState('agy');
+  const [selectedProject, setSelectedProject] = useState('');
   const [promptInput, setPromptInput] = useState('');
   const [relayUrlInput, setRelayUrlInput] = useState('');
   const [relayPinInput, setRelayPinInput] = useState('');
+  const [showAdvancedNet, setShowAdvancedNet] = useState(false);
 
   useEffect(() => {
     const unsubNet = monitor.subscribe(next => setNetwork(next));
     let unsubCtrl: (() => void) | undefined;
+    let ctrlRef: MobileSessionController | null = null;
     let mounted = true;
 
     loadOrCreateKeystoreIdentity(crypto)
@@ -51,18 +62,29 @@ export default function App() {
         setIdentity(id);
         console.log(`FREEREIN_E2E ${JSON.stringify({event: 'ready', deviceId: id.deviceId, fingerprint: id.fingerprint})}`);
         const ctrl = new MobileSessionController(id, crypto, monitor);
+        ctrlRef = ctrl;
         unsubCtrl = ctrl.subscribe(next => {
           setSnap(next);
           setRelayUrlInput(prev => prev || next.relayUrl);
           setRelayPinInput(prev => prev || next.relaySpkiPin);
+          if (next.availableProjects.length > 0) {
+            const firstProj = next.availableProjects[0]!.projectId;
+            setSelectedProject(prev => prev || firstProj);
+          }
         });
         await ctrl.initialize();
         setController(ctrl);
 
         const initialUrl = await Linking.getInitialURL();
-        if (initialUrl && initialUrl.startsWith('freerein://pair?')) {
-          setQrInput(initialUrl);
-          setTab('pair');
+        if (initialUrl) {
+          const routed = ctrl.handleDeepLink(initialUrl);
+          if (routed === 'pair') {
+            setQrInput(initialUrl);
+            setShowAdvancedNet(true);
+            setTab('connect');
+          } else if (routed === 'activity') {
+            setTab('activity');
+          }
         }
       })
       .catch(err => {
@@ -72,7 +94,10 @@ export default function App() {
     const linkSub = Linking.addEventListener('url', ({url}) => {
       if (url.startsWith('freerein://pair?')) {
         setQrInput(url);
-        setTab('pair');
+        setShowAdvancedNet(true);
+        setTab('connect');
+      } else if (ctrlRef?.handleDeepLink(url) === 'activity') {
+        setTab('activity');
       }
     });
 
@@ -80,386 +105,785 @@ export default function App() {
       mounted = false;
       unsubNet();
       unsubCtrl?.();
+      ctrlRef?.dispose();
       linkSub.remove();
     };
   }, [crypto, monitor]);
 
   const pfWarn = useMemo(() => portForwardingWarning(), []);
+  const connStatus = snap?.connectionStatus;
+  const activeSession = snap?.sessions.find(s => s.sessionId === snap.activeSessionId) ?? null;
+
+  const toneBadgeStyle = (tone?: string) => {
+    if (tone === 'success') return {bg: C.successSoft, fg: C.success};
+    if (tone === 'warning') return {bg: C.warningSoft, fg: C.warning};
+    if (tone === 'error') return {bg: C.errorSoft, fg: C.error};
+    if (tone === 'info') return {bg: C.infoSoft, fg: C.info};
+    return {bg: C.surfaceSecondary, fg: C.textSecondary};
+  };
+
+  const badgeColors = toneBadgeStyle(connStatus?.tone);
 
   return (
-    <SafeAreaView style={styles.root}>
-      <StatusBar barStyle="light-content" />
+    <SafeAreaProvider>
+      <SafeAreaView style={styles.root} edges={['top', 'bottom', 'left', 'right']}>
+        <StatusBar barStyle="dark-content" />
 
+      {/* Warm Light-First Header */}
       <View style={styles.header}>
-        <Text style={styles.title}>FreeRein</Text>
-        <View style={[styles.badge, snap?.connected ? styles.badgeOk : styles.badgeMuted]}>
-          <Text style={styles.badgeText}>{snap?.activeModeLabel ?? 'Starting...'}</Text>
+        <View style={styles.brandRow}>
+          <View style={styles.brandMark}>
+            <Image
+              source={require('./src/assets/freerein-mark-white.png')}
+              style={styles.brandMarkImg}
+              resizeMode="contain"
+              accessibilityIgnoresInvertColors
+            />
+          </View>
+          <View>
+            <Text style={styles.title}>FreeRein</Text>
+            <Text style={styles.subtitle}>
+              {snap?.connected ? connStatus?.modeHumanLabel : snap?.pairedPc ? 'Your computer' : 'Not set up yet'}
+            </Text>
+          </View>
+        </View>
+        <View style={[styles.statusPill, {backgroundColor: badgeColors.bg}]}>
+          <Text style={[styles.statusPillText, {color: badgeColors.fg}]}>
+            {connStatus?.label ?? 'Starting…'}
+          </Text>
         </View>
       </View>
 
-      <View style={styles.tabs}>
-        {(['connect', 'pair', 'agents', 'settings'] as Tab[]).map(t => (
-          <TouchableOpacity
-            key={t}
-            style={[styles.tabBtn, tab === t && styles.tabBtnActive]}
-            onPress={() => setTab(t)}>
-            <Text style={[styles.tabText, tab === t && styles.tabTextActive]}>
-              {t === 'connect' ? 'Connect' : t === 'pair' ? 'Pair' : t === 'agents' ? 'Agents' : 'Settings'}
-            </Text>
+      {/* Actionable In-App Notification Banner (deep links straight to waiting question tab) */}
+      {snap?.recentNotification ? (
+        <TouchableOpacity
+          style={styles.notifBanner}
+          onPress={() => {
+            controller?.handleDeepLink(snap.recentNotification!.deepLink);
+            setTab('activity');
+          }}
+          accessibilityRole="button">
+          <View style={{flex: 1}}>
+            <Text style={styles.notifTitle}>{snap.recentNotification.title}</Text>
+            <Text style={styles.notifBody}>{snap.recentNotification.body}</Text>
+          </View>
+          <TouchableOpacity onPress={() => controller?.dismissNotification()}>
+            <Text style={styles.notifDismiss}>Dismiss</Text>
           </TouchableOpacity>
-        ))}
+        </TouchableOpacity>
+      ) : null}
+
+      {/* Primary 4-Tab Navigation */}
+      <View style={styles.navBar} accessibilityRole="tablist">
+        {(
+          [
+            {id: 'activity', label: 'Activity', badge: snap?.pendingQuestionCount ?? 0},
+            {id: 'sessions', label: 'Sessions', badge: 0},
+            {id: 'connect', label: 'Connect', badge: 0},
+            {id: 'settings', label: 'Settings', badge: 0},
+          ] as const
+        ).map(item => {
+          const active = tab === item.id;
+          return (
+            <TouchableOpacity
+              key={item.id}
+              style={[styles.navItem, active && styles.navItemActive]}
+              onPress={() => setTab(item.id)}
+              accessibilityRole="tab"
+              accessibilityState={{selected: active}}>
+              <Text style={[styles.navText, active && styles.navTextActive]}>{item.label}</Text>
+              {item.badge > 0 ? (
+                <View style={styles.navBadge}>
+                  <Text style={styles.navBadgeText}>{item.badge}</Text>
+                </View>
+              ) : null}
+            </TouchableOpacity>
+          );
+        })}
       </View>
 
-      <ScrollView contentContainerStyle={styles.scroll}>
-        {tab === 'connect' && (
+      <KeyboardAvoidingView
+        style={{flex: 1}}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+        {/* ACTIVITY TAB: Questions + Live Agent Activity + Composer */}
+        {tab === 'activity' && (
           <>
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Connection &amp; Link Quality</Text>
-              <Text style={styles.meta}>Status: {snap?.statusMessage ?? 'Initializing...'}</Text>
-              <Text style={styles.meta}>
-                Non-VPN Network: {network.available ? network.transport : 'offline'} · Quality:{' '}
-                {snap?.quality ?? 'unknown'}
-                {snap?.lastRttMs !== null && snap?.lastRttMs !== undefined ? ` (${snap.lastRttMs} ms)` : ''}
-              </Text>
-              {snap?.pairedPc ? (
-                <>
-                  <Text style={styles.mono}>Paired PC: {snap.pairedPc.pcDeviceId}</Text>
-                  <Text style={styles.mono}>FP: {snap.pairedPc.pcFingerprint}</Text>
-                  <View style={styles.row}>
-                    <TouchableOpacity
-                      style={styles.btn}
-                      onPress={() => void controller?.connectPairedPc()}>
-                      <Text style={styles.btnText}>Connect (KK)</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.btnSec}
-                      onPress={() => void controller?.sendPing()}>
-                      <Text style={styles.btnSecText}>Ping</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.btnDanger}
-                      onPress={() => void controller?.disconnect()}>
-                      <Text style={styles.btnDangerText}>Disconnect</Text>
-                    </TouchableOpacity>
-                  </View>
-                </>
-              ) : (
-                <Text style={styles.hint}>No paired PC yet. Open the Pair tab to scan or paste a QR code.</Text>
-              )}
-            </View>
+            {!snap?.connected ? (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>{connStatus?.headline ?? 'Not connected'}</Text>
+                <Text style={styles.muted}>{connStatus?.explanation}</Text>
+                <TouchableOpacity
+                  style={styles.primaryBtn}
+                  onPress={() => (snap?.pairedPc ? void controller?.connectPairedPc() : setTab('connect'))}>
+                  <Text style={styles.primaryBtnText}>
+                    {snap?.pairedPc ? 'Reconnect to Computer' : 'Set Up Connection'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
 
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Add Manual Endpoint (IPv4 / IPv6 / Relay)</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="192.168.1.50:47321 or [fe80::1%wlan0]:47321"
-                placeholderTextColor="#64748b"
-                value={endpointInput}
-                onChangeText={setEndpointInput}
-                autoCapitalize="none"
+            {snap?.needsSessionRefresh ? (
+              <View style={[styles.card, {borderColor: C.warning}]}>
+                <Text style={styles.warnTitle}>Some output arrived while offline</Text>
+                <Text style={styles.muted}>Refresh to sync the latest session state from your computer.</Text>
+                <TouchableOpacity style={styles.secondaryBtn} onPress={() => void controller?.syncWorkspaceCatalog()}>
+                  <Text style={styles.secondaryBtnText}>Refresh Session</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+
+            {/* Dedicated Agent Question Tabs */}
+            {snap && snap.questions.length > 0 ? (
+              <QuestionTabs
+                questions={snap.questions}
+                activeQuestionId={snap.activeQuestionId}
+                activeDraft={snap.activeQuestionDraft}
+                pendingCount={snap.pendingQuestionCount}
+                unseenCount={snap.unseenQuestionCount}
+                onSelectTab={id => controller?.selectQuestionTab(id)}
+                onNextPending={() => controller?.jumpToNextPendingQuestion()}
+                onToggleOption={(qid, oid) => controller?.toggleQuestionOption(qid, oid)}
+                onToggleOther={qid => controller?.toggleQuestionOther(qid)}
+                onChangeCustomText={(qid, t) => controller?.setQuestionCustomText(qid, t)}
+                onSubmit={qid => void controller?.submitQuestionAnswer(qid)}
               />
-              <TouchableOpacity
-                style={styles.btn}
-                onPress={() => void controller?.addManualEndpoint(endpointInput)}>
-                <Text style={styles.btnText}>Save Endpoint</Text>
-              </TouchableOpacity>
-              <Text style={styles.warnText}>{pfWarn.title}: {pfWarn.message}</Text>
-            </View>
-          </>
-        )}
+            ) : null}
 
-        {tab === 'pair' && (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>QR Pairing (Noise XXpsk3 + SAS)</Text>
-            <Text style={styles.hint}>
-              Scan the QR code shown in the PC Companion (opens FreeRein automatically) or paste the{' '}
-              freerein://pair?... URI below.
-            </Text>
-            <TextInput
-              style={[styles.input, {minHeight: 72}]}
-              multiline
-              placeholder="freerein://pair?v=1&..."
-              placeholderTextColor="#64748b"
-              value={qrInput}
-              onChangeText={setQrInput}
-              autoCapitalize="none"
+            {/* Warm-Graphite Integrated Activity & Terminal Feed */}
+            <ActivityFeed
+              events={snap?.activeEvents ?? []}
+              rawOutput={snap?.activeRawOutput ?? ''}
+              sessionTitle={activeSession?.title ?? (snap?.activeSessionId ? `Session ${snap.activeSessionId}` : 'Agent Activity')}
             />
-            <TouchableOpacity
-              style={styles.btn}
-              onPress={() => void controller?.pairWithQrUri(qrInput.trim())}>
-              <Text style={styles.btnText}>Pair Now (XXpsk3)</Text>
-            </TouchableOpacity>
-            <Text style={styles.meta}>{snap?.statusMessage ?? ''}</Text>
-          </View>
-        )}
 
-        {tab === 'agents' && (
-          <>
+            {/* Message Composer & Stop */}
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>Start Local PC Agent</Text>
-              {snap?.needsSessionRefresh && (
-                <Text style={styles.warnText}>
-                  Resume gap detected (RESUME_GAP). Refresh session status from your PC.
-                </Text>
-              )}
               <TextInput
                 style={styles.input}
-                placeholder="Agent ID (claude-code, codex, opencode)"
-                placeholderTextColor="#64748b"
-                value={agentInput}
-                onChangeText={setAgentInput}
-                autoCapitalize="none"
-              />
-              <TextInput
-                style={styles.input}
-                placeholder="Allowed Project ID (from PC Project Registry)"
-                placeholderTextColor="#64748b"
-                value={projectInput}
-                onChangeText={setProjectInput}
-                autoCapitalize="none"
-              />
-              <View style={styles.row}>
-                <TouchableOpacity
-                  style={styles.btn}
-                  onPress={() => void controller?.startAgent(agentInput.trim(), projectInput.trim())}>
-                  <Text style={styles.btnText}>Start Agent</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.btnDanger}
-                  onPress={() => void controller?.stopActiveAgent()}>
-                  <Text style={styles.btnDangerText}>Stop</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>
-                Live Output Console {snap?.activeSessionId ? `(${snap.activeSessionId})` : ''}
-              </Text>
-              <View style={styles.consoleBox}>
-                {(snap?.consoleLines ?? []).length === 0 ? (
-                  <Text style={styles.hint}>No agent output yet.</Text>
-                ) : (
-                  (snap?.consoleLines ?? []).map((line, i) => (
-                    <Text key={i} style={styles.consoleLine}>
-                      {line}
-                    </Text>
-                  ))
-                )}
-              </View>
-              <TextInput
-                style={styles.input}
-                placeholder="Send prompt to active agent..."
-                placeholderTextColor="#64748b"
+                placeholder={
+                  snap?.activeSessionId
+                    ? 'Send an instruction to your agent…'
+                    : 'Start a session on the Sessions tab first…'
+                }
+                placeholderTextColor={C.textSecondary}
                 value={promptInput}
                 onChangeText={setPromptInput}
-              />
-              <TouchableOpacity
-                style={styles.btn}
-                onPress={() => {
+                editable={Boolean(snap?.connected && snap?.activeSessionId)}
+                returnKeyType="send"
+                onSubmitEditing={() => {
                   const text = promptInput.trim();
                   if (!text) return;
                   setPromptInput('');
                   void controller?.sendPrompt(text);
-                }}>
-                <Text style={styles.btnText}>Send Prompt</Text>
-              </TouchableOpacity>
+                }}
+              />
+              <View style={styles.row}>
+                <TouchableOpacity
+                  style={[styles.primaryBtn, {flex: 1}, (!snap?.connected || !snap?.activeSessionId) && styles.btnDisabled]}
+                  disabled={!snap?.connected || !snap?.activeSessionId}
+                  onPress={() => {
+                    const text = promptInput.trim();
+                    if (!text) return;
+                    setPromptInput('');
+                    void controller?.sendPrompt(text);
+                  }}>
+                  <Text style={styles.primaryBtnText}>Send Message</Text>
+                </TouchableOpacity>
+                {snap?.activeSessionId ? (
+                  <TouchableOpacity
+                    style={styles.dangerBtn}
+                    onPress={() => void controller?.stopActiveAgent()}>
+                    <Text style={styles.dangerBtnText}>Stop</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
             </View>
           </>
         )}
 
-        {tab === 'settings' && (
+        {/* SESSIONS TAB: Switch, Start, or Try Demo */}
+        {tab === 'sessions' && (
           <>
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>Device Identity (Android Keystore)</Text>
-              <Text style={styles.mono}>Device ID: {identity?.deviceId ?? 'loading...'}</Text>
-              <Text style={styles.mono}>Fingerprint: {identity?.fingerprint ?? '...'}</Text>
+              <Text style={styles.cardTitle}>Start a Session</Text>
+              <Text style={styles.muted}>
+                Pick a coding agent and approved workspace folder from your computer.
+              </Text>
+
+              <Text style={styles.fieldLabel}>Agent</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+                {(snap?.availableAgents.length
+                  ? snap.availableAgents
+                  : [
+                      {agentId: 'agy', displayName: 'Antigravity', isAvailable: true},
+                      {agentId: 'claude-code', displayName: 'Claude Code', isAvailable: true},
+                      {agentId: 'codex', displayName: 'Codex', isAvailable: true},
+                      {agentId: 'opencode', displayName: 'OpenCode', isAvailable: true},
+                      {agentId: 'guided-demo', displayName: 'Interactive Demo', isAvailable: true},
+                    ]
+                ).map(a => {
+                  const chosen = selectedAgent === a.agentId;
+                  return (
+                    <TouchableOpacity
+                      key={a.agentId}
+                      style={[styles.chip, chosen && styles.chipActive]}
+                      onPress={() => setSelectedAgent(a.agentId)}>
+                      <Text style={[styles.chipText, chosen && styles.chipTextActive]}>{a.displayName}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+
+              <Text style={styles.fieldLabel}>Workspace</Text>
+              {snap && snap.availableProjects.length > 0 ? (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+                  {snap.availableProjects.map(p => {
+                    const chosen = selectedProject === p.projectId;
+                    return (
+                      <TouchableOpacity
+                        key={p.projectId}
+                        style={[styles.chip, chosen && styles.chipActive]}
+                        onPress={() => setSelectedProject(p.projectId)}>
+                        <Text style={[styles.chipText, chosen && styles.chipTextActive]}>{p.displayName}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              ) : (
+                <TextInput
+                  style={styles.input}
+                  placeholder="Workspace ID (or pick Interactive Demo above)"
+                  placeholderTextColor={C.textSecondary}
+                  value={selectedProject}
+                  onChangeText={setSelectedProject}
+                  autoCapitalize="none"
+                />
+              )}
+
+              <View style={styles.row}>
+                <TouchableOpacity
+                  style={[styles.primaryBtn, {flex: 1}]}
+                  onPress={() => {
+                    void controller?.startAgent(selectedAgent, selectedProject.trim());
+                    setTab('activity');
+                  }}>
+                  <Text style={styles.primaryBtnText}>Start Session</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.secondaryBtn}
+                  onPress={() => void controller?.syncWorkspaceCatalog()}>
+                  <Text style={styles.secondaryBtnText}>Refresh</Text>
+                </TouchableOpacity>
+              </View>
             </View>
 
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>Biometric / PIN Policy</Text>
-              <Text style={styles.hint}>
-                Current: {snap?.biometricMode === 'per_permission' ? 'Before every permission approval' : 'Once per session (default)'}
+              <Text style={styles.cardTitle}>Active &amp; Recent Sessions</Text>
+              {(snap?.sessions ?? []).length === 0 ? (
+                <Text style={styles.muted}>No sessions running yet. Start one above or try the Interactive Demo.</Text>
+              ) : (
+                (snap?.sessions ?? []).map(s => {
+                  const selected = s.sessionId === snap?.activeSessionId;
+                  return (
+                    <TouchableOpacity
+                      key={s.sessionId}
+                      style={[styles.sessionRow, selected && styles.sessionRowActive]}
+                      onPress={() => {
+                        controller?.selectSession(s.sessionId);
+                        setTab('activity');
+                      }}>
+                      <View style={{flex: 1}}>
+                        <Text style={styles.sessionTitle}>{s.title}</Text>
+                        <Text style={styles.muted}>
+                          {s.agentDisplayName ?? s.agent} · {s.projectId}
+                        </Text>
+                      </View>
+                      <View style={styles.statusPillSmall}>
+                        <Text style={styles.statusPillSmallText}>
+                          {(s.pendingQuestionCount ?? 0) > 0 ? `${s.pendingQuestionCount} waiting` : s.state}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })
+              )}
+            </View>
+          </>
+        )}
+
+        {/* CONNECT TAB: Onboarding or Friendly Connection Health & Reconnect */}
+        {tab === 'connect' && (
+          <>
+            {snap?.pairingSucceededBanner ? (
+              <View style={styles.successCard}>
+                <Text style={styles.successTitle}>✓ Paired &amp; Connected!</Text>
+                <Text style={styles.muted}>
+                  Your phone is securely linked to your computer. Open the Sessions tab to start or follow an agent.
+                </Text>
+                <View style={styles.row}>
+                  <TouchableOpacity
+                    style={styles.primaryBtn}
+                    onPress={() => {
+                      controller?.dismissPairingSuccess();
+                      setTab('sessions');
+                    }}>
+                    <Text style={styles.primaryBtnText}>Open Sessions</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : null}
+
+            {!snap?.pairedPc ? (
+              <OnboardingCard
+                qrInput={qrInput}
+                onChangeQrInput={setQrInput}
+                onPair={() => void controller?.pairWithQrUri(qrInput.trim())}
+                discoveredHosts={snap?.discoveredHosts ?? []}
+                statusMessage={snap?.statusMessage ?? ''}
+                connecting={Boolean(snap?.connecting)}
+              />
+            ) : (
+              <>
+                <View style={styles.card}>
+                  <Text style={styles.cardTitle}>{connStatus?.headline}</Text>
+                  <Text style={styles.body}>{connStatus?.explanation}</Text>
+                  <Text style={styles.hintAction}>{connStatus?.recommendedAction}</Text>
+
+                  <View style={styles.metaRow}>
+                    <Text style={styles.muted}>
+                      Phone network:{' '}
+                      {!network.available
+                        ? 'Offline'
+                        : network.transport === 'wifi_or_ethernet'
+                          ? 'Wi-Fi'
+                          : network.transport === 'cellular'
+                            ? 'Mobile data'
+                            : 'Online (VPN active)'}
+                      {snap.lastRttMs !== null ? ` · ${snap.lastRttMs} ms` : ''}
+                    </Text>
+                  </View>
+
+                  <View style={styles.row}>
+                    {!snap.connected ? (
+                      <TouchableOpacity
+                        style={[styles.primaryBtn, {flex: 1}]}
+                        onPress={() => void controller?.connectPairedPc()}>
+                        <Text style={styles.primaryBtnText}>
+                          {snap.connecting || snap.reconnecting ? 'Connecting…' : 'Connect to Computer'}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <>
+                        <TouchableOpacity style={styles.secondaryBtn} onPress={() => void controller?.sendPing()}>
+                          <Text style={styles.secondaryBtnText}>Check Health</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity style={styles.dangerBtn} onPress={() => void controller?.disconnect()}>
+                          <Text style={styles.dangerBtnText}>Disconnect</Text>
+                        </TouchableOpacity>
+                      </>
+                    )}
+                  </View>
+                </View>
+
+                {snap.discoveredHosts.length > 0 ? (
+                  <View style={styles.card}>
+                    <Text style={styles.cardTitle}>Nearby on Wi-Fi</Text>
+                    {snap.discoveredHosts.map(h => (
+                      <TouchableOpacity
+                        key={h.url}
+                        style={styles.sessionRow}
+                        onPress={() => void controller?.connectPairedPc(h.url)}>
+                        <Text style={styles.sessionTitle}>{h.name}</Text>
+                        <Text style={styles.linkText}>Connect</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                ) : null}
+
+                {/* Progressive Disclosure: Advanced Networking (Manual IP / Port Forwarding / Re-pair) */}
+                <TouchableOpacity
+                  style={styles.disclosureBtn}
+                  onPress={() => setShowAdvancedNet(v => !v)}>
+                  <Text style={styles.disclosureText}>
+                    {showAdvancedNet ? 'Hide advanced connection options ▲' : 'Advanced connection & pairing options ▼'}
+                  </Text>
+                </TouchableOpacity>
+
+                {showAdvancedNet ? (
+                  <View style={styles.card}>
+                    <Text style={styles.cardTitle}>Add Manual Address (Advanced)</Text>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="192.168.1.50:47321 or wss://relay.example/ws"
+                      placeholderTextColor={C.textSecondary}
+                      value={endpointInput}
+                      onChangeText={setEndpointInput}
+                      autoCapitalize="none"
+                    />
+                    <TouchableOpacity
+                      style={styles.secondaryBtn}
+                      onPress={() => void controller?.addManualEndpoint(endpointInput)}>
+                      <Text style={styles.secondaryBtnText}>Save Address</Text>
+                    </TouchableOpacity>
+                    <Text style={styles.warnText}>
+                      {pfWarn.title}: {pfWarn.suggestedAction}
+                    </Text>
+
+                    <Text style={[styles.cardTitle, {marginTop: 10}]}>Re-pair with a New QR Link</Text>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="freerein://pair?v=1&…"
+                      placeholderTextColor={C.textSecondary}
+                      value={qrInput}
+                      onChangeText={setQrInput}
+                      autoCapitalize="none"
+                    />
+                    <TouchableOpacity
+                      style={styles.secondaryBtn}
+                      onPress={() => void controller?.pairWithQrUri(qrInput.trim())}>
+                      <Text style={styles.secondaryBtnText}>Pair Again</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+              </>
+            )}
+          </>
+        )}
+
+        {/* SETTINGS TAB: Notifications, Biometrics, Self-Hosted Relay, Device Info */}
+        {tab === 'settings' && (
+          <>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Notifications &amp; Privacy</Text>
+              <Text style={styles.muted}>
+                Note: Background delivery depends on Android battery optimization and your chosen network path.
+              </Text>
+              {snap ? (
+                <>
+                  {(
+                    [
+                      ['notifyOnQuestion', 'Alert when agent asks a question'],
+                      ['notifyOnApproval', 'Alert on permission approvals'],
+                      ['notifyOnCompletion', 'Alert when task finishes'],
+                      ['notifyOnError', 'Alert on errors'],
+                      ['notifyOnDisconnect', 'Alert on disconnect'],
+                      ['hideSensitiveContent', 'Hide sensitive snippets in alerts'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <View key={key} style={styles.switchRow}>
+                      <Text style={styles.switchLabel}>{label}</Text>
+                      <Switch
+                        value={Boolean(snap.notificationPrefs[key])}
+                        trackColor={{false: C.borderStrong, true: C.jade}}
+                        onValueChange={val =>
+                          void controller?.setNotificationPrefs({
+                            ...snap.notificationPrefs,
+                            [key]: val,
+                          })
+                        }
+                      />
+                    </View>
+                  ))}
+                </>
+              ) : null}
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Unlock &amp; Biometric Protection</Text>
+              <Text style={styles.muted}>
+                Choose how often FreeRein asks for biometrics or device PIN.
               </Text>
               <View style={styles.row}>
                 <TouchableOpacity
-                  style={snap?.biometricMode === 'per_session' ? styles.btn : styles.btnSec}
+                  style={snap?.biometricMode === 'per_session' ? styles.primaryBtn : styles.secondaryBtn}
                   onPress={() => void controller?.setBiometricMode('per_session')}>
-                  <Text style={snap?.biometricMode === 'per_session' ? styles.btnText : styles.btnSecText}>
-                    Per Session
+                  <Text style={snap?.biometricMode === 'per_session' ? styles.primaryBtnText : styles.secondaryBtnText}>
+                    Once per session
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  style={snap?.biometricMode === 'per_permission' ? styles.btn : styles.btnSec}
+                  style={snap?.biometricMode === 'per_permission' ? styles.primaryBtn : styles.secondaryBtn}
                   onPress={() => void controller?.setBiometricMode('per_permission')}>
-                  <Text style={snap?.biometricMode === 'per_permission' ? styles.btnText : styles.btnSecText}>
-                    Per Permission
+                  <Text style={snap?.biometricMode === 'per_permission' ? styles.primaryBtnText : styles.secondaryBtnText}>
+                    Every permission
                   </Text>
                 </TouchableOpacity>
               </View>
             </View>
 
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>Self-Hosted Relay &amp; Mandatory SPKI Pin</Text>
+              <Text style={styles.cardTitle}>Self-Hosted Relay (Optional)</Text>
+              <Text style={styles.muted}>
+                Only needed if you host your own Relay container for away-from-home cellular access.
+              </Text>
               <TextInput
                 style={styles.input}
-                placeholder="wss://relay.example/ws"
-                placeholderTextColor="#64748b"
+                placeholder="wss://relay.yourdomain.com/ws"
+                placeholderTextColor={C.textSecondary}
                 value={relayUrlInput}
                 onChangeText={setRelayUrlInput}
                 autoCapitalize="none"
               />
               <TextInput
                 style={styles.input}
-                placeholder="sha256/... (mandatory for self-signed Relay certs)"
-                placeholderTextColor="#64748b"
+                placeholder="sha256/… (required for self-signed TLS certs)"
+                placeholderTextColor={C.textSecondary}
                 value={relayPinInput}
                 onChangeText={setRelayPinInput}
                 autoCapitalize="none"
               />
               <TouchableOpacity
-                style={styles.btn}
+                style={styles.secondaryBtn}
                 onPress={() => void controller?.setRelayConfig(relayUrlInput, relayPinInput)}>
-                <Text style={styles.btnText}>Save Relay Config</Text>
+                <Text style={styles.secondaryBtnText}>Save Relay Settings</Text>
               </TouchableOpacity>
             </View>
 
-            {snap?.pairedPc && (
-              <TouchableOpacity style={styles.btnDanger} onPress={() => void controller?.unpair()}>
-                <Text style={styles.btnDangerText}>Unpair PC from this Phone</Text>
-              </TouchableOpacity>
-            )}
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>This Phone’s Security Identity</Text>
+              <Text style={styles.mono}>ID: {identity?.deviceId ?? 'Loading…'}</Text>
+              <Text style={styles.mono}>Fingerprint: {identity?.fingerprint ?? '…'}</Text>
+              {snap?.pairedPc ? (
+                <TouchableOpacity style={[styles.dangerBtn, {marginTop: 8}]} onPress={() => void controller?.unpair()}>
+                  <Text style={styles.dangerBtnText}>Remove Paired Computer</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
           </>
         )}
       </ScrollView>
+      </KeyboardAvoidingView>
 
-      {/* Live SAS Confirmation Modal */}
+      {/* Live 6-Digit SAS Confirmation Modal */}
       <Modal visible={snap?.pendingSas !== null && snap?.pendingSas !== undefined} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
-            <Text style={styles.cardTitle}>Verify Pairing Code (SAS)</Text>
+            <Text style={styles.cardTitle}>Confirm 6-Digit Security Code</Text>
             <Text style={styles.sasCode}>{snap?.pendingSas?.sasCode}</Text>
-            <Text style={styles.mono}>PC: {snap?.pendingSas?.pcDeviceId}</Text>
-            <Text style={styles.mono}>FP: {snap?.pendingSas?.pcFingerprint}</Text>
-            <Text style={styles.hint}>Confirm this exact 6-digit code is shown on your PC Companion screen.</Text>
+            <Text style={styles.body}>
+              Verify this exact 6-digit code appears on your computer screen before approving.
+            </Text>
+            <Text style={styles.mono}>PC Fingerprint: {snap?.pendingSas?.pcFingerprint}</Text>
             <View style={styles.row}>
               <TouchableOpacity
-                style={styles.btn}
+                style={[styles.primaryBtn, {flex: 1}]}
                 onPress={() => snap?.pendingSas?.resolve(true)}>
-                <Text style={styles.btnText}>Approve SAS</Text>
+                <Text style={styles.primaryBtnText}>Codes Match — Approve</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={styles.btnDanger}
+                style={styles.dangerBtn}
                 onPress={() => snap?.pendingSas?.resolve(false)}>
-                <Text style={styles.btnDangerText}>Reject</Text>
+                <Text style={styles.dangerBtnText}>Reject</Text>
               </TouchableOpacity>
             </View>
           </View>
         </View>
       </Modal>
 
-      {/* Live Agent Permission Approval Modal (Never Auto-Approved) */}
+      {/* Live Explicit Permission Approval Modal (Never Auto-Approved) */}
       <Modal
         visible={snap?.pendingPermission !== null && snap?.pendingPermission !== undefined}
         transparent
         animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
-            <Text style={styles.cardTitle}>Agent Permission Request</Text>
-            <Text style={styles.meta}>Tool: {snap?.pendingPermission?.tool}</Text>
-            <Text style={styles.mono}>{snap?.pendingPermission?.summary}</Text>
-            <Text style={styles.hint}>Request ID: {snap?.pendingPermission?.requestId}</Text>
+            <Text style={styles.cardTitle}>Agent Requests Your Approval</Text>
+            <Text style={styles.fieldLabel}>Action: {snap?.pendingPermission?.tool}</Text>
+            <Text style={styles.body}>{snap?.pendingPermission?.summary}</Text>
+            <Text style={styles.muted}>Permissions are never approved automatically.</Text>
             <View style={styles.row}>
               <TouchableOpacity
-                style={styles.btn}
+                style={[styles.primaryBtn, {flex: 1}]}
                 onPress={() => void controller?.resolvePermission('allow', 'once')}>
-                <Text style={styles.btnText}>Allow Once</Text>
+                <Text style={styles.primaryBtnText}>Allow Once</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={styles.btnDanger}
+                style={styles.dangerBtn}
                 onPress={() => void controller?.resolvePermission('deny', 'once')}>
-                <Text style={styles.btnDangerText}>Deny</Text>
+                <Text style={styles.dangerBtnText}>Deny</Text>
               </TouchableOpacity>
             </View>
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+      </SafeAreaView>
+    </SafeAreaProvider>
   );
 }
 
 const styles = StyleSheet.create({
-  root: {flex: 1, backgroundColor: '#0f172a'},
+  root: {flex: 1, backgroundColor: C.bgMain},
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingTop: 14,
-    paddingBottom: 10,
+    backgroundColor: C.surfacePrimary,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    gap: 10,
   },
-  title: {fontSize: 22, fontWeight: '700', color: '#f8fafc'},
-  badge: {paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999},
-  badgeOk: {backgroundColor: 'rgba(34,197,94,0.2)'},
-  badgeMuted: {backgroundColor: '#334155'},
-  badgeText: {fontSize: 11, fontWeight: '700', color: '#f1f5f9'},
-  tabs: {flexDirection: 'row', paddingHorizontal: 12, gap: 6, marginBottom: 8},
-  tabBtn: {flex: 1, paddingVertical: 8, borderRadius: 8, backgroundColor: '#1e293b', alignItems: 'center'},
-  tabBtnActive: {backgroundColor: '#38bdf8'},
-  tabText: {fontSize: 12, fontWeight: '600', color: '#cbd5e1'},
-  tabTextActive: {color: '#0f172a', fontWeight: '700'},
-  scroll: {padding: 16, gap: 14},
-  card: {
-    backgroundColor: '#1e293b',
-    borderColor: '#334155',
-    borderWidth: 1,
+  brandRow: {flexDirection: 'row', alignItems: 'center', gap: 10},
+  brandMark: {
+    width: 34,
+    height: 34,
     borderRadius: 10,
-    padding: 14,
+    backgroundColor: C.jade,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  brandMarkImg: {width: 22, height: 22},
+  title: {fontSize: 18, fontWeight: '700', color: C.textPrimary},
+  subtitle: {fontSize: 12, color: C.textSecondary},
+  statusPill: {paddingHorizontal: 11, paddingVertical: 5, borderRadius: R.pill},
+  statusPillText: {fontSize: 12, fontWeight: '700'},
+  notifBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: C.coralSoft,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E8C5BA',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  notifTitle: {fontSize: 13.5, fontWeight: '700', color: C.coralText},
+  notifBody: {fontSize: 12.5, color: C.textPrimary},
+  notifDismiss: {fontSize: 12, fontWeight: '700', color: C.coralText},
+  navBar: {
+    flexDirection: 'row',
+    backgroundColor: C.surfacePrimary,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 6,
+  },
+  navItem: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    minHeight: 38,
+    borderRadius: R.md,
+    backgroundColor: C.bgMain,
+  },
+  navItemActive: {backgroundColor: C.jadeSoft, borderWidth: 1, borderColor: '#BED8CB'},
+  navText: {fontSize: 12.5, fontWeight: '600', color: C.textSecondary},
+  navTextActive: {color: C.jadeHover, fontWeight: '700'},
+  navBadge: {backgroundColor: C.coral, borderRadius: R.pill, paddingHorizontal: 6, paddingVertical: 1},
+  navBadgeText: {color: '#FFFFFF', fontSize: 11, fontWeight: '800'},
+  scroll: {padding: 14, gap: 14},
+  card: {
+    backgroundColor: C.surfacePrimary,
+    borderColor: C.border,
+    borderWidth: 1,
+    borderRadius: R.lg,
+    padding: 15,
+    gap: 9,
+  },
+  successCard: {
+    backgroundColor: C.jadeSoft,
+    borderColor: '#B5D7C6',
+    borderWidth: 1,
+    borderRadius: R.lg,
+    padding: 15,
     gap: 8,
   },
-  cardTitle: {fontSize: 15, fontWeight: '700', color: '#38bdf8'},
-  mono: {fontSize: 12, color: '#e2e8f0', fontFamily: 'monospace'},
-  meta: {fontSize: 13, color: '#cbd5e1'},
-  hint: {fontSize: 12, color: '#94a3b8'},
-  warnText: {fontSize: 12, color: '#f59e0b'},
-  row: {flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginTop: 4},
+  successTitle: {fontSize: 16, fontWeight: '700', color: C.jade},
+  cardTitle: {fontSize: 16, fontWeight: '700', color: C.textPrimary},
+  body: {fontSize: 14, color: C.textPrimary, lineHeight: 20},
+  muted: {fontSize: 13, color: C.textSecondary, lineHeight: 19},
+  hintAction: {fontSize: 13, fontWeight: '600', color: C.jade},
+  warnTitle: {fontSize: 15, fontWeight: '700', color: C.warning},
+  warnText: {fontSize: 12.5, color: C.warning, lineHeight: 18},
+  mono: {fontSize: 12, color: C.textSecondary, fontFamily: 'monospace'},
+  fieldLabel: {fontSize: 13, fontWeight: '700', color: C.textPrimary, marginTop: 4},
+  metaRow: {paddingVertical: 4},
+  row: {flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center'},
+  chipRow: {flexDirection: 'row', gap: 8, paddingVertical: 2},
+  chip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: R.pill,
+    borderWidth: 1,
+    borderColor: C.borderStrong,
+    backgroundColor: C.bgMain,
+  },
+  chipActive: {backgroundColor: C.jade, borderColor: C.jade},
+  chipText: {fontSize: 13, fontWeight: '600', color: C.textPrimary},
+  chipTextActive: {color: C.jadeTextOnFill},
+  sessionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    padding: 12,
+    borderRadius: R.md,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.bgMain,
+  },
+  sessionRowActive: {backgroundColor: C.jadeSoft, borderColor: C.jade},
+  sessionTitle: {fontSize: 14, fontWeight: '700', color: C.textPrimary},
+  statusPillSmall: {backgroundColor: C.surfaceSecondary, paddingHorizontal: 9, paddingVertical: 3, borderRadius: R.pill},
+  statusPillSmallText: {fontSize: 11.5, fontWeight: '700', color: C.textPrimary},
+  linkText: {fontSize: 13, fontWeight: '700', color: C.jade},
   input: {
-    backgroundColor: '#0f172a',
-    borderColor: '#475569',
+    backgroundColor: C.bgMain,
+    borderColor: C.borderStrong,
     borderWidth: 1,
-    borderRadius: 6,
-    color: '#f8fafc',
-    padding: 10,
-    fontSize: 13,
+    borderRadius: R.md,
+    color: C.textPrimary,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
   },
-  btn: {backgroundColor: '#38bdf8', borderRadius: 6, paddingVertical: 10, paddingHorizontal: 14, alignItems: 'center'},
-  btnText: {color: '#0f172a', fontWeight: '700', fontSize: 13},
-  btnSec: {backgroundColor: '#334155', borderRadius: 6, paddingVertical: 10, paddingHorizontal: 14, alignItems: 'center'},
-  btnSecText: {color: '#f1f5f9', fontWeight: '600', fontSize: 13},
-  btnDanger: {backgroundColor: '#ef4444', borderRadius: 6, paddingVertical: 10, paddingHorizontal: 14, alignItems: 'center'},
-  btnDangerText: {color: '#ffffff', fontWeight: '700', fontSize: 13},
-  consoleBox: {
-    backgroundColor: '#020617',
-    borderRadius: 6,
-    padding: 10,
-    minHeight: 110,
-    maxHeight: 240,
-    gap: 2,
-  },
-  consoleLine: {fontSize: 11, color: '#a7f3d0', fontFamily: 'monospace'},
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(2,6,23,0.85)',
+  primaryBtn: {
+    backgroundColor: C.jade,
+    borderRadius: R.md,
+    minHeight: 44,
+    paddingHorizontal: 15,
+    alignItems: 'center',
     justifyContent: 'center',
-    padding: 20,
   },
-  modalCard: {
-    backgroundColor: '#1e293b',
-    borderColor: '#f59e0b',
+  primaryBtnText: {color: C.jadeTextOnFill, fontWeight: '700', fontSize: 14},
+  secondaryBtn: {
+    backgroundColor: C.surfaceSecondary,
+    borderColor: C.borderStrong,
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: R.md,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryBtnText: {color: C.textPrimary, fontWeight: '600', fontSize: 14},
+  dangerBtn: {
+    backgroundColor: C.error,
+    borderRadius: R.md,
+    minHeight: 44,
+    paddingHorizontal: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dangerBtnText: {color: '#FFFFFF', fontWeight: '700', fontSize: 14},
+  btnDisabled: {opacity: 0.5},
+  disclosureBtn: {paddingVertical: 8, alignItems: 'center'},
+  disclosureText: {fontSize: 13.5, fontWeight: '600', color: C.jade},
+  switchRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 4, gap: 10},
+  switchLabel: {fontSize: 13.5, color: C.textPrimary, flex: 1},
+  modalOverlay: {flex: 1, backgroundColor: 'rgba(48,46,43,0.58)', justifyContent: 'center', padding: 20},
+  modalCard: {
+    backgroundColor: C.surfacePrimary,
+    borderColor: C.coral,
+    borderWidth: 1.5,
+    borderRadius: R.lg,
     padding: 18,
     gap: 10,
   },
-  sasCode: {fontSize: 34, fontWeight: '800', letterSpacing: 6, color: '#f59e0b', textAlign: 'center', marginVertical: 4},
+  sasCode: {fontSize: 34, fontWeight: '800', letterSpacing: 6, color: C.coralText, textAlign: 'center', marginVertical: 4},
 });

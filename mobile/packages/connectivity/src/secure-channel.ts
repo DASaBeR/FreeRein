@@ -283,8 +283,7 @@ export class SecureChannelClient {
         await this.close(ProtocolErrorCode.DecryptFailed);
         return null;
       }
-      const peerRole = this.localRole === 'mobile' ? 'pc' : 'mobile';
-      const inner = decodeInner(pt, peerRole);
+      const inner = decodeInner(pt, this.localRole);
       if (!inner.ok) {
         await this.close(inner.error.code);
         return null;

@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using FreeRein.Companion.Connectivity;
+using FreeRein.Companion.Models;
+using FreeRein.Companion.Storage;
 using FreeRein.Connectivity;
 using FreeRein.Connectivity.Protocol;
 using FreeRein.Connectivity.Transport;
@@ -48,11 +50,94 @@ public interface IAgentAdapter
 }
 
 /// <summary>
+/// Optional extension of <see cref="IAgentAdapter"/> for peer-scoped live child processes
+/// whose stdout/stderr and permission prompts stream back to an authenticated peer via <see cref="Connectivity.PeerStreamBridge"/>.
+/// </summary>
+public interface IPeerAwareAgentAdapter : IAgentAdapter
+{
+    /// <summary>Starts a local agent session bound to <paramref name="peerDeviceId"/> and a registered <paramref name="projectId"/>.</summary>
+    ValueTask<AgentSessionInfo> StartSessionForPeerAsync(
+        string peerDeviceId,
+        string projectId,
+        IReadOnlyDictionary<string, string>? options,
+        CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// Optional extension of <see cref="IPeerAwareAgentAdapter"/> for adapters that declare truthful
+/// compatibility profiles and accept structured answers to interactive questions.
+/// </summary>
+public interface IInteractiveAgentAdapter : IPeerAwareAgentAdapter
+{
+    /// <summary>Truthful capability matrix entry for this adapter.</summary>
+    AgentCapabilityProfile Capabilities { get; }
+
+    /// <summary>Routes a validated user answer back to the active session for a specific question.</summary>
+    ValueTask<bool> SubmitQuestionAnswerAsync(
+        AgentQuestion question,
+        QuestionAnswerPayload answer,
+        string formattedAnswer,
+        CancellationToken cancellationToken);
+}
+
+/// <summary>Helper for locating local CLI executables on PATH without invoking a shell.</summary>
+public static class CliExecutableLocator
+{
+    /// <summary>Checks whether <paramref name="executable"/> exists as a file or on the current PATH.</summary>
+    public static (bool Found, string? ResolvedPath) Probe(string executable)
+    {
+        if (string.IsNullOrWhiteSpace(executable))
+        {
+            return (false, null);
+        }
+
+        if (Path.IsPathRooted(executable))
+        {
+            return File.Exists(executable) ? (true, executable) : (false, null);
+        }
+
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrWhiteSpace(pathEnv))
+        {
+            return (false, null);
+        }
+
+        string[] extensions = OperatingSystem.IsWindows()
+            ? ["", ".exe", ".cmd", ".bat"]
+            : [""];
+
+        foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            foreach (string ext in extensions)
+            {
+                string candidate = executable.EndsWith(ext, StringComparison.OrdinalIgnoreCase)
+                    ? Path.Combine(dir, executable)
+                    : Path.Combine(dir, executable + ext);
+                try
+                {
+                    if (File.Exists(candidate))
+                    {
+                        return (true, candidate);
+                    }
+                }
+                catch
+                {
+                    // Ignore inaccessible PATH entries.
+                }
+            }
+        }
+
+        return (false, null);
+    }
+}
+
+/// <summary>
 /// Registry of local <see cref="IAgentAdapter"/> instances plus session-to-project/adapter tracking.
 /// </summary>
 public sealed class AgentAdapterRegistry
 {
     private readonly ConcurrentDictionary<string, IAgentAdapter> adapters = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, IAgentAdapter> aliases = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (string AgentId, string ProjectId)> sessions = new(StringComparer.Ordinal);
 
     /// <summary>Registers a local agent adapter.</summary>
@@ -67,11 +152,83 @@ public sealed class AgentAdapterRegistry
         adapters[adapter.AgentId] = adapter;
     }
 
-    /// <summary>Returns all registered adapters.</summary>
+    /// <summary>Registers a secondary alias identifier (for example <c>antigravity</c> -> <c>agy</c>) without duplicating diagnostic listings.</summary>
+    public void RegisterAlias(string alias, IAgentAdapter adapter)
+    {
+        ArgumentNullException.ThrowIfNull(adapter);
+        if (!SafeAgentArgumentBuilder.IsSafeIdentifier(alias))
+        {
+            throw new ArgumentException($"Invalid adapter alias '{alias}'.", nameof(alias));
+        }
+
+        aliases[alias] = adapter;
+    }
+
+    /// <summary>Returns all primary registered adapters.</summary>
     public IReadOnlyList<IAgentAdapter> ListAdapters() => adapters.Values.ToArray();
 
-    /// <summary>Looks up a registered adapter by ID.</summary>
-    public bool TryGetAdapter(string agentId, out IAgentAdapter? adapter) => adapters.TryGetValue(agentId, out adapter);
+    /// <summary>Returns truthful capability profiles for all registered adapters.</summary>
+    public IReadOnlyList<AgentCapabilityProfile> ListCapabilities() =>
+        adapters.Values
+            .Select(GetCapabilityProfile)
+            .OrderBy(c => c.IsDemo)
+            .ThenBy(c => c.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+    /// <summary>Returns a truthful capability profile for <paramref name="adapter"/>.</summary>
+    public static AgentCapabilityProfile GetCapabilityProfile(IAgentAdapter adapter)
+    {
+        if (adapter is IInteractiveAgentAdapter interactive)
+        {
+            return interactive.Capabilities;
+        }
+
+        if (adapter is LocalProcessAgentAdapter local)
+        {
+            (bool found, string? path) = CliExecutableLocator.Probe(local.ExecutablePath);
+            return new AgentCapabilityProfile(
+                AgentId: local.AgentId,
+                DisplayName: local.DisplayName,
+                IntegrationType: "CLI process adapter",
+                IsAvailable: found,
+                DetectedPath: path,
+                StreamingOutput: true,
+                StructuredQuestions: false,
+                MultipleChoice: false,
+                RecommendedOptions: false,
+                CustomResponses: true,
+                ToolEvents: false,
+                ApprovalRequests: true,
+                TerminalOutput: true,
+                Cancellation: true,
+                SessionResume: false,
+                IsDemo: false,
+                LimitationsNote: found
+                    ? "Streams CLI text output and supports prompts/cancellation. Structured multi-choice question tabs require agent-emitted structured events."
+                    : $"Executable '{local.ExecutablePath}' was not found on PATH. Install it on this PC to start live sessions.");
+        }
+
+        return new AgentCapabilityProfile(
+            AgentId: adapter.AgentId,
+            DisplayName: adapter.DisplayName,
+            IntegrationType: "Live process adapter",
+            IsAvailable: true,
+            DetectedPath: null,
+            StreamingOutput: true,
+            StructuredQuestions: true,
+            MultipleChoice: true,
+            RecommendedOptions: true,
+            CustomResponses: true,
+            ToolEvents: true,
+            ApprovalRequests: true,
+            TerminalOutput: true,
+            Cancellation: true,
+            SessionResume: false);
+    }
+
+    /// <summary>Looks up a registered adapter by primary ID or alias.</summary>
+    public bool TryGetAdapter(string agentId, out IAgentAdapter? adapter) =>
+        adapters.TryGetValue(agentId, out adapter) || aliases.TryGetValue(agentId, out adapter);
 
     /// <summary>Records a started session for routing prompts/stops and policy project checks.</summary>
     public void TrackSession(AgentSessionInfo session)
@@ -104,15 +261,118 @@ public static class AgentAdapterMessageWiring
         MessageRouter router,
         AgentAdapterRegistry registry,
         PermissionRequestTracker permissionTracker,
-        PeerStreamBridge? streamBridge = null)
+        PeerStreamBridge? streamBridge = null,
+        ProjectRegistry? projectRegistry = null,
+        IPairPolicyStore? policyStore = null,
+        QuestionRequestTracker? questionTracker = null,
+        SessionActivityStore? activityStore = null)
     {
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(permissionTracker);
 
-        router.Register("agent.list", (_, _, _) => ValueTask.FromResult(RouteOutcome.Handled));
-        router.Register("project.list", (_, _, _) => ValueTask.FromResult(RouteOutcome.Handled));
-        router.Register("session.read", (_, _, _) => ValueTask.FromResult(RouteOutcome.Handled));
+        router.Register("agent.list", async (peerDeviceId, message, ct) =>
+        {
+            if (streamBridge is not null)
+            {
+                IReadOnlyList<AgentCapabilityProfile> caps = registry.ListCapabilities();
+                await streamBridge.EnqueueAgentListResultAsync(
+                    peerDeviceId,
+                    message.Corr,
+                    new { adapters = caps },
+                    ct).ConfigureAwait(false);
+            }
+
+            return RouteOutcome.Handled;
+        });
+
+        router.Register("project.list", async (peerDeviceId, message, ct) =>
+        {
+            if (streamBridge is not null && projectRegistry is not null)
+            {
+                IReadOnlyList<RegisteredProject> allProjects = await projectRegistry.ListAsync(ct).ConfigureAwait(false);
+                PairPolicy? policy = policyStore is not null
+                    ? await policyStore.GetPolicyAsync(peerDeviceId, ct).ConfigureAwait(false)
+                    : null;
+
+                var filtered = policy is null
+                    ? allProjects
+                    : allProjects.Where(p => policy.AllowedProjects.Contains(p.ProjectId)).ToArray();
+
+                await streamBridge.EnqueueSessionStatusAsync(
+                    peerDeviceId,
+                    message.Corr,
+                    new
+                    {
+                        type = "project_list",
+                        projects = filtered.Select(p => new
+                        {
+                            projectId = p.ProjectId,
+                            displayName = p.DisplayName ?? p.ProjectId,
+                        }),
+                    },
+                    ct).ConfigureAwait(false);
+            }
+
+            return RouteOutcome.Handled;
+        });
+
+        router.Register("session.read", async (peerDeviceId, message, ct) =>
+        {
+            if (streamBridge is not null)
+            {
+                List<object> sessionItems = [];
+                foreach (IAgentAdapter adapter in registry.ListAdapters())
+                {
+                    IReadOnlyList<AgentSessionInfo> list = await adapter.ListSessionsAsync(ct).ConfigureAwait(false);
+                    foreach (AgentSessionInfo s in list)
+                    {
+                        (string? title, DateTimeOffset? lastAct, int count, string? lastSummary) =
+                            activityStore?.GetSessionMeta(s.SessionId) ?? (null, null, 0, null);
+                        int pendingQ = questionTracker?.List(s.SessionId, peerDeviceId).Count(q => q.Status == "pending") ?? 0;
+                        sessionItems.Add(new
+                        {
+                            s.SessionId,
+                            s.Agent,
+                            agentDisplayName = adapter.DisplayName,
+                            s.ProjectId,
+                            s.State,
+                            s.StartedAtUtc,
+                            title = title ?? $"{adapter.DisplayName} · {s.ProjectId}",
+                            lastActivityUtc = lastAct ?? s.StartedAtUtc,
+                            eventCount = count,
+                            lastSummary,
+                            pendingQuestionCount = pendingQ,
+                        });
+                    }
+                }
+
+                string? requestedSessionId = message.Body.TryGetProperty("sessionId", out JsonElement sidEl) && sidEl.ValueKind == JsonValueKind.String
+                    ? sidEl.GetString()
+                    : null;
+
+                IReadOnlyList<AgentQuestion> questions = questionTracker?.List(requestedSessionId, peerDeviceId) ?? [];
+                IReadOnlyList<PendingPermissionInfo> perms = activityStore?.ListPermissions(pendingOnly: true, requestedSessionId) ?? [];
+                IReadOnlyList<NormalizedActivityEvent> events = requestedSessionId is not null && activityStore is not null
+                    ? activityStore.GetEvents(requestedSessionId).TakeLast(60).ToArray()
+                    : [];
+
+                await streamBridge.EnqueueSessionStatusAsync(
+                    peerDeviceId,
+                    message.Corr,
+                    new
+                    {
+                        type = "session_snapshot",
+                        sessions = sessionItems,
+                        questions,
+                        permissions = perms,
+                        events,
+                    },
+                    ct).ConfigureAwait(false);
+            }
+
+            return RouteOutcome.Handled;
+        });
 
         router.Register("credit", async (peerDeviceId, message, ct) =>
         {
@@ -171,14 +431,20 @@ public static class AgentAdapterMessageWiring
                 }
             }
 
-            AgentSessionInfo started = adapter is LiveProcessAgentAdapter liveAdapter
+            AgentSessionInfo started = adapter is IPeerAwareAgentAdapter liveAdapter
                 ? await liveAdapter.StartSessionForPeerAsync(peerDeviceId, projectId, opts, ct).ConfigureAwait(false)
                 : await adapter.StartSessionAsync(projectId, opts, ct).ConfigureAwait(false);
             registry.TrackSession(started);
+            activityStore?.UpsertSession(started.SessionId, started.Agent, started.ProjectId, started.State, started.StartedAtUtc);
+            if (streamBridge is not null && adapter is IPeerAwareAgentAdapter and not GuidedDemoAgentAdapter)
+            {
+                await streamBridge.EnqueueLifecycleAsync(peerDeviceId, started.SessionId, "started", started.Agent, started.ProjectId, null, ct).ConfigureAwait(false);
+            }
+
             return RouteOutcome.Handled;
         });
 
-        router.Register("agent.stop", async (_, message, ct) =>
+        router.Register("agent.stop", async (peerDeviceId, message, ct) =>
         {
             string sessionId = message.Body.GetProperty("sessionId").GetString()!;
             IAgentAdapter? adapter = registry.ResolveAdapterForSession(sessionId);
@@ -188,10 +454,27 @@ public static class AgentAdapterMessageWiring
             }
 
             bool stopped = await adapter.StopSessionAsync(sessionId, ct).ConfigureAwait(false);
+            if (stopped)
+            {
+                IReadOnlyList<AgentQuestion> cancelled = questionTracker?.CancelSessionQuestions(sessionId) ?? [];
+                if (streamBridge is not null)
+                {
+                    foreach (AgentQuestion q in cancelled)
+                    {
+                        await streamBridge.EnqueueQuestionStateAsync(peerDeviceId, q.QuestionId, sessionId, "cancelled", "Session stopped.", ct).ConfigureAwait(false);
+                    }
+
+                    if (adapter is IPeerAwareAgentAdapter and not GuidedDemoAgentAdapter)
+                    {
+                        await streamBridge.EnqueueLifecycleAsync(peerDeviceId, sessionId, "exited", adapter.AgentId, registry.ResolveProjectId(sessionId), null, ct).ConfigureAwait(false);
+                    }
+                }
+            }
+
             return stopped ? RouteOutcome.Handled : RouteOutcome.Failed;
         });
 
-        router.Register("agent.prompt", async (_, message, ct) =>
+        router.Register("agent.prompt", async (peerDeviceId, message, ct) =>
         {
             string sessionId = message.Body.GetProperty("sessionId").GetString()!;
             string text = message.Body.GetProperty("text").GetString()!;
@@ -201,7 +484,78 @@ public static class AgentAdapterMessageWiring
                 return RouteOutcome.Failed;
             }
 
+            // Optional structured question answer carried inside v1 agent.prompt (ADR-005).
+            if (questionTracker is not null &&
+                message.Body.TryGetProperty("questionAnswer", out JsonElement qaEl) &&
+                qaEl.ValueKind == JsonValueKind.Object &&
+                qaEl.TryGetProperty("questionId", out JsonElement qidEl) &&
+                qidEl.ValueKind == JsonValueKind.String)
+            {
+                string questionId = qidEl.GetString()!;
+                string? submissionId = qaEl.TryGetProperty("submissionId", out JsonElement subEl) && subEl.ValueKind == JsonValueKind.String
+                    ? subEl.GetString()
+                    : message.Corr;
+                bool otherSelected = qaEl.TryGetProperty("otherSelected", out JsonElement oEl) && oEl.ValueKind == JsonValueKind.True;
+                string? customText = qaEl.TryGetProperty("customText", out JsonElement cEl) && cEl.ValueKind == JsonValueKind.String
+                    ? cEl.GetString()
+                    : null;
+                List<string> selectedIds = [];
+                if (qaEl.TryGetProperty("selectedOptionIds", out JsonElement selEl) && selEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement item in selEl.EnumerateArray())
+                    {
+                        if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s)
+                        {
+                            selectedIds.Add(s);
+                        }
+                    }
+                }
+
+                var payload = new QuestionAnswerPayload(questionId, sessionId, submissionId, selectedIds, otherSelected, customText);
+                QuestionResolutionResult res = questionTracker.TrySubmitAnswer(payload, peerDeviceId);
+                if (res.Status != QuestionResolutionStatus.Accepted)
+                {
+                    if (streamBridge is not null)
+                    {
+                        string statusName = res.Status switch
+                        {
+                            QuestionResolutionStatus.Expired => "expired",
+                            QuestionResolutionStatus.DuplicateSubmission => "answered",
+                            QuestionResolutionStatus.AlreadyResolved => res.Question?.Status ?? "answered",
+                            _ => "error",
+                        };
+                        await streamBridge.EnqueueQuestionStateAsync(peerDeviceId, questionId, sessionId, statusName, res.ErrorMessage, ct).ConfigureAwait(false);
+                    }
+
+                    return res.Status == QuestionResolutionStatus.UnauthorizedPeer
+                        ? RouteOutcome.NotAuthorized
+                        : RouteOutcome.Handled;
+                }
+
+                bool delivered = adapter is IInteractiveAgentAdapter interactive
+                    ? await interactive.SubmitQuestionAnswerAsync(res.Question!, payload, res.FormattedAnswerText!, ct).ConfigureAwait(false)
+                    : await adapter.SendPromptAsync(sessionId, $"[Answer to {res.Question!.TabLabel}] {res.FormattedAnswerText}", ct).ConfigureAwait(false);
+
+                if (streamBridge is not null)
+                {
+                    await streamBridge.EnqueueQuestionStateAsync(
+                        peerDeviceId,
+                        questionId,
+                        sessionId,
+                        delivered ? "answered" : "error",
+                        delivered ? res.FormattedAnswerText : "The agent session could not accept the answer.",
+                        ct).ConfigureAwait(false);
+                }
+
+                return delivered ? RouteOutcome.Handled : RouteOutcome.Failed;
+            }
+
             bool sent = await adapter.SendPromptAsync(sessionId, text, ct).ConfigureAwait(false);
+            if (sent && activityStore is not null && adapter is not GuidedDemoAgentAdapter)
+            {
+                activityStore.AppendEvent(sessionId, "message", "You", text, status: "sent");
+            }
+
             return sent ? RouteOutcome.Handled : RouteOutcome.Failed;
         });
 
@@ -217,6 +571,7 @@ public static class AgentAdapterMessageWiring
                 return RouteOutcome.NotAuthorized;
             }
 
+            activityStore?.MarkPermissionResolved(requestId, decision);
             foreach (IAgentAdapter adapter in registry.ListAdapters())
             {
                 if (await adapter.ApplyPermissionDecisionAsync(requestId, decision, scope, ct).ConfigureAwait(false))
@@ -258,6 +613,9 @@ public sealed class LocalProcessAgentAdapter : IAgentAdapter
 
     /// <inheritdoc />
     public string DisplayName { get; }
+
+    /// <summary>Configured local executable name or path.</summary>
+    public string ExecutablePath => executablePath;
 
     /// <summary>Builds a safe <see cref="ProcessStartInfo"/> (never <c>UseShellExecute = true</c>).</summary>
     public ProcessStartInfo BuildStartInfo(string projectId, IReadOnlyDictionary<string, string>? options = null)

@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo/dark/freerein-logo-dark-horizontal.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/brand/documentation/documentation-logo.svg" />
+  <img alt="FreeRein" src="assets/brand/documentation/documentation-logo.png" height="44" />
+</picture>
+
 # FreeRein Documentation
 
 FreeRein is a self-hosted, privacy-first platform for controlling AI coding agents (Claude Code, Codex, OpenCode, and others) that run on the user's own PC, from a mobile app. This folder holds the architecture, security design, implementation roadmaps, and real-device verification reports for FreeRein.
@@ -24,6 +30,7 @@ Phases 0–9 have been implemented and verified across `.NET 10` (`245` tests, `
 | 10 | [implementation/native-crypto-gate-results.md](implementation/native-crypto-gate-results.md) | Phase 1A native crypto module measurements and the recommended module |
 | 11 | [implementation/mobile-e2e-results.md](implementation/mobile-e2e-results.md) | Phase 8B live Redmi 9T ↔ `.NET 10` PC Companion end-to-end verification results |
 | 12 | [implementation/network-matrix-results.md](implementation/network-matrix-results.md) | Phase 9A consolidated network & deployment verification matrix |
+| 13 | [assets/brand/README.md](assets/brand/README.md) | Brand identity kit, color palette tokens, and production asset inventory |
 
 ## Status legend
 

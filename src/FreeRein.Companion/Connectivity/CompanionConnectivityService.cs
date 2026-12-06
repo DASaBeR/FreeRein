@@ -30,6 +30,9 @@ public sealed class CompanionOptions
 
     /// <summary>Optional Mode C Relay WebSocket URL (for example <c>wss://relay.example/ws</c>).</summary>
     public string? RelayUrl { get; set; }
+
+    /// <summary>Optional path override for the Google Antigravity CLI (<c>agy.exe</c>).</summary>
+    public string? AntigravityExecutable { get; set; }
 }
 
 /// <summary>
@@ -203,6 +206,15 @@ public sealed class CompanionConnectivityService : IHostedService, IAsyncDisposa
     /// <summary>Runs the read-only Windows network &amp; firewall diagnostics report (ADR-011).</summary>
     public NetworkDiagnosticsReport? InspectNetwork() =>
         networkDiagnostics?.DiagnoseEnvironment(boundEndpoints);
+
+    /// <summary>Runs a local non-invasive TCP reachability self-test against all currently bound endpoints.</summary>
+    public Task<IReadOnlyList<ReachabilitySelfTestResult>> RunReachabilitySelfTestAsync(CancellationToken cancellationToken) =>
+        networkDiagnostics is not null
+            ? networkDiagnostics.RunReachabilitySelfTestAsync(boundEndpoints, TimeSpan.FromSeconds(2), cancellationToken)
+            : Task.FromResult<IReadOnlyList<ReachabilitySelfTestResult>>([]);
+
+    /// <summary>Whether mDNS auto-discovery advertisement is currently active.</summary>
+    public bool IsMdnsAdvertising => mdnsAdvertiser is not null;
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()

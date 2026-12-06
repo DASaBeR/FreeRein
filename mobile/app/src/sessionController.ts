@@ -1,37 +1,61 @@
+import {AppState, type AppStateStatus} from 'react-native';
 import {
+  ActivityFeedStore,
   BiometricGuard,
   ConnectionStateTracker,
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  DiagnosticCode,
   MobileNetworkController,
   PeerEndpointBook,
+  QuestionTabsStore,
   RelayAuthClient,
   ResumeCursorTracker,
   SecureChannelClient,
   StreamCreditGrantor,
+  buildActionableNotification,
   createRuntimeWebSocketFactory,
   decodeBase64Url,
+  describeConnectionStatus,
+  diagnoseConnectionFailure,
+  diagnosticMessage,
   encodeBase64Url,
+  fromProtocolError,
   pairMobileWithQr,
+  parseErrorCode,
   parseManualEndpoint,
   parsePairingUri,
   wrapDirectSocket,
+  type ActionableNotification,
+  type AgentActivityEvent,
+  type AgentCapabilityInfo,
+  type AgentQuestion,
+  type AgentSessionSummary,
   type BiometricPolicyMode,
   type ConnectionEndpoint,
+  type DiagnosticReport,
+  type DiscoveredHost,
+  type EndpointKind,
   type FrameTransport,
+  type HumanConnectionStatus,
   type InnerMessage,
   type MobileDeviceIdentity,
   type NoiseCrypto,
   type NonVpnNetworkMonitor,
+  type NotificationPreferences,
+  type QuestionDraft,
 } from '@freerein/connectivity';
 import {
   authenticateBiometric,
   loadKeystoreJson,
   saveKeystoreJson,
   setRelaySpkiPins,
+  startLocalHostDiscovery,
 } from './nativeBridges';
 
 export interface StoredPairedPc {
   readonly pcDeviceId: string;
   readonly pcFingerprint: string;
+  readonly pcDisplayName?: string;
   readonly pcStaticPublicKeyB64: string;
   readonly pcSigningPublicKeyB64: string;
   readonly endpoints: ConnectionEndpoint[];
@@ -54,10 +78,20 @@ export interface PendingPermissionModal {
   readonly summary: string;
 }
 
+export interface AvailableProjectItem {
+  readonly projectId: string;
+  readonly displayName: string;
+}
+
 export interface SessionSnapshot {
   readonly pairedPc: StoredPairedPc | null;
   readonly connected: boolean;
+  readonly connecting: boolean;
+  readonly reconnecting: boolean;
   readonly activeModeLabel: string;
+  readonly connectionStatus: HumanConnectionStatus;
+  readonly lastDiagnostic: DiagnosticReport | null;
+  readonly discoveredHosts: readonly DiscoveredHost[];
   readonly quality: string;
   readonly lastRttMs: number | null;
   readonly statusMessage: string;
@@ -65,10 +99,23 @@ export interface SessionSnapshot {
   readonly pendingPermission: PendingPermissionModal | null;
   readonly consoleLines: string[];
   readonly activeSessionId: string | null;
+  readonly sessions: readonly AgentSessionSummary[];
+  readonly availableAgents: readonly AgentCapabilityInfo[];
+  readonly availableProjects: readonly AvailableProjectItem[];
+  readonly activeEvents: readonly AgentActivityEvent[];
+  readonly activeRawOutput: string;
+  readonly questions: readonly AgentQuestion[];
+  readonly activeQuestionId: string | null;
+  readonly pendingQuestionCount: number;
+  readonly unseenQuestionCount: number;
+  readonly activeQuestionDraft: QuestionDraft | null;
+  readonly recentNotification: ActionableNotification | null;
+  readonly notificationPrefs: NotificationPreferences;
   readonly needsSessionRefresh: boolean;
   readonly biometricMode: BiometricPolicyMode;
   readonly relayUrl: string;
   readonly relaySpkiPin: string;
+  readonly pairingSucceededBanner: boolean;
 }
 
 const PAIRED_PC_KEY = 'paired_pc_v1';
@@ -78,13 +125,14 @@ interface StoredSettings {
   biometricMode?: BiometricPolicyMode;
   relayUrl?: string;
   relaySpkiPin?: string;
+  notificationPrefs?: NotificationPreferences;
 }
 
 /**
- * Production Mobile session controller (roadmap 8B):
- * manages Keystore-persisted PC pairings, live QR pairing (`XXpsk3` + SAS), `Noise_KK` reconnect,
- * `MobileNetworkController` (ADR-013), `ResumeCursorTracker` + `StreamCreditGrantor`,
- * `BiometricGuard` (per-session vs per-permission), and live Agent Console / Permission Approval flows.
+ * Production Mobile session controller:
+ * manages Keystore-persisted PC pairings, LAN mDNS auto-discovery, live QR pairing (`XXpsk3` + SAS),
+ * `Noise_KK` reconnect & automatic AppState/network recovery, normalized activity events,
+ * dedicated Question Tabs state, explicit permission approvals, and privacy-respecting notifications.
  */
 export class MobileSessionController {
   private readonly endpointBook = new PeerEndpointBook();
@@ -92,6 +140,9 @@ export class MobileSessionController {
   private readonly biometricGuard = new BiometricGuard('per_session');
   private readonly resumeCursor = new ResumeCursorTracker(Date.now());
   private readonly creditGrantor = new StreamCreditGrantor();
+  private readonly activityStore = new ActivityFeedStore();
+  private readonly questionStore = new QuestionTabsStore();
+  private readonly structuredSessions = new Set<string>();
   private readonly socketFactory = createRuntimeWebSocketFactory(
     WebSocket as unknown as Parameters<typeof createRuntimeWebSocketFactory>[0],
   );
@@ -104,12 +155,27 @@ export class MobileSessionController {
   private pendingPermission: PendingPermissionModal | null = null;
   private consoleLines: string[] = [];
   private activeSessionId: string | null = null;
+  private sessions: AgentSessionSummary[] = [];
+  private availableAgents: AgentCapabilityInfo[] = [];
+  private availableProjects: AvailableProjectItem[] = [];
+  private discoveredHosts: DiscoveredHost[] = [];
+  private activeEndpointKind: EndpointKind | undefined;
   private activeModeLabel = 'Disconnected';
   private lastRttMs: number | null = null;
+  private lastDiagnostic: DiagnosticReport | null = null;
   private statusMessage = 'Ready';
+  private connecting = false;
+  private reconnecting = false;
+  private pairingSucceededBanner = false;
   private relayUrl = '';
   private relaySpkiPin = '';
+  private notificationPrefs: NotificationPreferences = DEFAULT_NOTIFICATION_PREFERENCES;
+  private recentNotification: ActionableNotification | null = null;
   private lastPingSentAt = 0;
+  private streamSeqCounter = 0;
+  private stopMdns: (() => void) | null = null;
+  private stopNetMonitor: (() => void) | null = null;
+  private appStateSub: {remove(): void} | null = null;
 
   private readonly listeners = new Set<(snap: SessionSnapshot) => void>();
 
@@ -126,10 +192,29 @@ export class MobileSessionController {
   }
 
   getSnapshot(): SessionSnapshot {
+    const activeQuestions = this.questionStore.listQuestions(this.activeSessionId);
+    const activeQId = this.questionStore.getActiveQuestionId(this.activeSessionId);
+    const connStatus = describeConnectionStatus({
+      connected: this.channel !== null,
+      connecting: this.connecting,
+      reconnecting: this.reconnecting,
+      hasPairedHost: this.pairedPc !== null,
+      networkAvailable: this.monitor.current.available,
+      activeEndpointKind: this.activeEndpointKind,
+      quality: this.tracker.quality,
+      connectionState: this.tracker.state,
+      ...(this.lastDiagnostic ? {lastDiagnostic: this.lastDiagnostic} : {}),
+    });
+
     return {
       pairedPc: this.pairedPc,
       connected: this.channel !== null,
+      connecting: this.connecting,
+      reconnecting: this.reconnecting,
       activeModeLabel: this.activeModeLabel,
+      connectionStatus: connStatus,
+      lastDiagnostic: this.lastDiagnostic,
+      discoveredHosts: this.discoveredHosts,
       quality: this.tracker.quality,
       lastRttMs: this.lastRttMs,
       statusMessage: this.statusMessage,
@@ -137,10 +222,23 @@ export class MobileSessionController {
       pendingPermission: this.pendingPermission,
       consoleLines: this.consoleLines,
       activeSessionId: this.activeSessionId,
+      sessions: this.sessions,
+      availableAgents: this.availableAgents,
+      availableProjects: this.availableProjects,
+      activeEvents: this.activeSessionId ? this.activityStore.getEvents(this.activeSessionId) : [],
+      activeRawOutput: this.activeSessionId ? this.activityStore.getRawOutput(this.activeSessionId) : '',
+      questions: activeQuestions,
+      activeQuestionId: activeQId,
+      pendingQuestionCount: this.questionStore.getPendingCount(this.activeSessionId),
+      unseenQuestionCount: this.questionStore.getUnseenCount(),
+      activeQuestionDraft: activeQId ? this.questionStore.getDraft(activeQId) : null,
+      recentNotification: this.recentNotification,
+      notificationPrefs: this.notificationPrefs,
       needsSessionRefresh: this.resumeCursor.needsSessionRefresh,
       biometricMode: this.biometricGuard.mode,
       relayUrl: this.relayUrl,
       relaySpkiPin: this.relaySpkiPin,
+      pairingSucceededBanner: this.pairingSucceededBanner,
     };
   }
 
@@ -152,6 +250,9 @@ export class MobileSessionController {
       }
       this.relayUrl = settings.relayUrl ?? '';
       this.relaySpkiPin = settings.relaySpkiPin ?? '';
+      if (settings.notificationPrefs) {
+        this.notificationPrefs = {...DEFAULT_NOTIFICATION_PREFERENCES, ...settings.notificationPrefs};
+      }
       this.applyPins();
     }
 
@@ -159,14 +260,74 @@ export class MobileSessionController {
     if (saved) {
       this.pairedPc = saved;
       this.endpointBook.setEndpoints(saved.pcDeviceId, saved.endpoints);
-      this.networkController = new MobileNetworkController(
-        saved.pcDeviceId,
-        this.endpointBook,
-        this.tracker,
-        this.monitor,
-      );
-      this.statusMessage = `Loaded paired PC ${saved.pcDeviceId.slice(0, 10)}...`;
+      this.setupNetworkController(saved.pcDeviceId);
+      this.statusMessage = 'Ready to connect to your computer';
     }
+
+    // Start non-invasive local LAN auto-discovery (mDNS _freerein._tcp).
+    this.startDiscovery();
+
+    // Observe OS network transitions & foreground resumes for seamless reconnection (ADR-013).
+    this.stopNetMonitor = this.monitor.subscribe(next => {
+      if (!this.networkController || !this.pairedPc) return;
+      const action = this.networkController.handleNetworkChange(next, Date.now());
+      void this.executeNetworkAction(action);
+    });
+
+    this.appStateSub = AppState.addEventListener('change', (state: AppStateStatus) => {
+      if (state === 'active' && this.networkController && this.pairedPc) {
+        const action = this.networkController.handleAppResume(Date.now());
+        void this.executeNetworkAction(action);
+      }
+    });
+
+    this.emit();
+
+    // Auto-reconnect on launch if a paired PC is already saved and network is available.
+    if (this.pairedPc && this.monitor.current.available) {
+      void this.connectPairedPc(undefined, true);
+    }
+  }
+
+  dispose(): void {
+    this.stopMdns?.();
+    this.stopMdns = null;
+    this.stopNetMonitor?.();
+    this.stopNetMonitor = null;
+    this.appStateSub?.remove();
+    this.appStateSub = null;
+    this.networkController?.dispose();
+  }
+
+  startDiscovery(): void {
+    this.stopMdns?.();
+    this.stopMdns = startLocalHostDiscovery(host => {
+      const existingIdx = this.discoveredHosts.findIndex(h => h.url === host.url);
+      if (existingIdx >= 0) {
+        const copy = [...this.discoveredHosts];
+        copy[existingIdx] = host;
+        this.discoveredHosts = copy;
+      } else {
+        this.discoveredHosts = [...this.discoveredHosts, host];
+      }
+      this.emit();
+    });
+  }
+
+  dismissNotification(): void {
+    this.recentNotification = null;
+    this.emit();
+  }
+
+  dismissPairingSuccess(): void {
+    this.pairingSucceededBanner = false;
+    this.emit();
+  }
+
+  async setNotificationPrefs(next: NotificationPreferences): Promise<void> {
+    this.notificationPrefs = next;
+    await this.saveSettings();
+    this.statusMessage = 'Notification preferences saved';
     this.emit();
   }
 
@@ -185,19 +346,32 @@ export class MobileSessionController {
     this.relaySpkiPin = spkiPin.trim();
     this.applyPins();
     await this.saveSettings();
-    this.statusMessage = 'Saved Relay URL & SPKI pin';
+    if (this.pairedPc && this.relayUrl) {
+      const parsed = parseManualEndpoint(this.relayUrl, 'relay');
+      if (parsed.ok) {
+        this.endpointBook.addEndpoint(this.pairedPc.pcDeviceId, parsed.value);
+        this.pairedPc = {
+          ...this.pairedPc,
+          relayUrl: this.relayUrl,
+          relaySpkiPin: this.relaySpkiPin,
+          endpoints: [...this.endpointBook.getEndpoints(this.pairedPc.pcDeviceId)],
+        };
+        await saveKeystoreJson(PAIRED_PC_KEY, this.pairedPc);
+      }
+    }
+    this.statusMessage = 'Saved self-hosted Relay settings';
     this.emit();
   }
 
   async addManualEndpoint(raw: string): Promise<boolean> {
     const parsed = parseManualEndpoint(raw);
     if (!parsed.ok) {
-      this.statusMessage = `Invalid endpoint: ${parsed.error.detail}`;
+      this.statusMessage = `Invalid address: ${parsed.error.detail}`;
       this.emit();
       return false;
     }
     if (!this.pairedPc) {
-      this.statusMessage = 'Pair with a PC first before saving manual endpoints';
+      this.statusMessage = 'Pair with your computer first before adding an endpoint';
       this.emit();
       return false;
     }
@@ -208,54 +382,97 @@ export class MobileSessionController {
     };
     this.pairedPc = updated;
     await saveKeystoreJson(PAIRED_PC_KEY, updated);
-    this.statusMessage = `Added ${parsed.value.kind} endpoint ${parsed.value.url}`;
+    this.statusMessage = `Saved ${parsed.value.kind} endpoint`;
     this.emit();
     return true;
   }
 
-  /** Executes live QR pairing (`Noise_XXpsk3` + interactive SAS modal + mutual `pair.confirm`). */
+  /** Executes live QR pairing (`Noise_XXpsk3` + interactive 6-digit SAS + mutual `pair.confirm`). */
   async pairWithQrUri(qrUri: string, overrideEndpointUrl?: string): Promise<boolean> {
     try {
       await this.disconnect();
-      this.statusMessage = 'Connecting for QR pairing (XXpsk3)...';
+      this.connecting = true;
+      this.lastDiagnostic = null;
+      this.statusMessage = 'Connecting to your computer for secure pairing…';
       this.emit();
 
-      const targetUrl = overrideEndpointUrl ?? this.extractFirstWsUrl(qrUri);
-      if (!targetUrl) {
+      const parsed = parsePairingUri(qrUri, Math.floor(Date.now() / 1000));
+      if (!parsed.ok) {
+        this.connecting = false;
+        const diagCode = fromProtocolError(parsed.error.code) ?? DiagnosticCode.AuthFailed;
+        this.lastDiagnostic = {code: diagCode, message: diagnosticMessage(diagCode)};
+        this.statusMessage = this.lastDiagnostic.message;
         this.emit();
         return false;
       }
 
-      const ws = await this.socketFactory(targetUrl);
-      const transport: FrameTransport = wrapDirectSocket(ws, 'lan');
+      const candidateUrls: string[] = [];
+      if (overrideEndpointUrl) {
+        candidateUrls.push(overrideEndpointUrl);
+      } else {
+        for (const lan of parsed.value.lanEndpoints) {
+          const ep = parseManualEndpoint(lan, 'lan');
+          if (ep.ok) candidateUrls.push(ep.value.url);
+        }
+        if (parsed.value.relayUrl) {
+          candidateUrls.push(parsed.value.relayUrl);
+        }
+      }
 
-      const result = await pairMobileWithQr(
-        transport,
-        this.identity,
-        'FreeRein Android',
-        'android',
-        qrUri,
-        async (sasCode, pcDeviceId, pcFingerprint) => {
-          console.log(`FREEREIN_E2E ${JSON.stringify({event: 'sas_ready', sasCode, pcDeviceId})}`);
-          return new Promise<boolean>(resolve => {
-            this.pendingSas = {
-              sasCode,
-              pcDeviceId,
-              pcFingerprint,
-              resolve: approved => {
-                this.pendingSas = null;
+      if (candidateUrls.length === 0) {
+        this.connecting = false;
+        this.statusMessage = 'No reachable network address was found in that pairing code.';
+        this.emit();
+        return false;
+      }
+
+      let lastPairErr: unknown = null;
+      let targetUrl = candidateUrls[0]!;
+      let result: Awaited<ReturnType<typeof pairMobileWithQr>> | null = null;
+      for (const candidate of candidateUrls) {
+        try {
+          const ws = await this.socketFactory(candidate);
+          const transport: FrameTransport = wrapDirectSocket(ws, 'lan');
+          targetUrl = candidate;
+          result = await pairMobileWithQr(
+            transport,
+            this.identity,
+            'FreeRein Android',
+            'android',
+            qrUri,
+            async (sasCode, pcDeviceId, pcFingerprint) => {
+              console.log(`FREEREIN_E2E ${JSON.stringify({event: 'sas_ready', sasCode, pcDeviceId})}`);
+              return new Promise<boolean>(resolve => {
+                this.pendingSas = {
+                  sasCode,
+                  pcDeviceId,
+                  pcFingerprint,
+                  resolve: approved => {
+                    this.pendingSas = null;
+                    this.emit();
+                    resolve(approved);
+                  },
+                };
+                this.statusMessage = `Confirm 6-digit code ${sasCode} on your computer`;
                 this.emit();
-                resolve(approved);
-              },
-            };
-            this.statusMessage = `Verify SAS ${sasCode} on PC screen`;
-            this.emit();
-          });
-        },
-        {mode: 'direct', crypto: this.crypto},
-      );
+              });
+            },
+            {mode: 'direct', crypto: this.crypto},
+          );
+          break;
+        } catch (candidateErr) {
+          lastPairErr = candidateErr;
+        }
+      }
 
-      const endpoints: ConnectionEndpoint[] = [{kind: 'lan', url: targetUrl}];
+      if (!result) {
+        throw lastPairErr ?? new Error('Unable to reach your computer on any pairing address');
+      }
+
+      const endpoints: ConnectionEndpoint[] = candidateUrls.map(url => ({
+        kind: url.startsWith('wss://') ? 'relay' : 'lan',
+        url,
+      }));
       const stored: StoredPairedPc = {
         pcDeviceId: result.pcDeviceId,
         pcFingerprint: result.pcFingerprint,
@@ -266,35 +483,43 @@ export class MobileSessionController {
       };
       this.pairedPc = stored;
       this.endpointBook.setEndpoints(stored.pcDeviceId, endpoints);
-      this.networkController = new MobileNetworkController(
-        stored.pcDeviceId,
-        this.endpointBook,
-        this.tracker,
-        this.monitor,
-      );
+      this.setupNetworkController(stored.pcDeviceId);
       await saveKeystoreJson(PAIRED_PC_KEY, stored);
 
       this.channel = result.channel;
-      this.activeModeLabel = 'Mode A · LAN Direct';
-      this.networkController.onConnected('lan', Date.now());
-      this.statusMessage = `Paired with ${stored.pcDeviceId.slice(0, 10)}...`;
+      this.connecting = false;
+      this.reconnecting = false;
+      this.activeEndpointKind = 'lan';
+      this.activeModeLabel = 'Local Wi-Fi';
+      this.pairingSucceededBanner = true;
+      this.lastDiagnostic = null;
+      this.networkController?.onConnected('lan', Date.now());
+      this.statusMessage = 'Paired and connected securely!';
       console.log(`FREEREIN_E2E ${JSON.stringify({event: 'paired', pcDeviceId: stored.pcDeviceId})}`);
       this.emit();
       void this.runReceiveLoop(result.channel);
+      void this.syncWorkspaceCatalog();
       return true;
     } catch (err) {
+      this.connecting = false;
       this.pendingSas = null;
-      this.statusMessage = `Pairing failed: ${err instanceof Error ? err.message : String(err)}`;
-      console.log(`FREEREIN_E2E ${JSON.stringify({event: 'pair_error', error: this.statusMessage})}`);
+      const errText = err instanceof Error ? err.message : String(err);
+      this.lastDiagnostic = diagnoseConnectionFailure({
+        endpointKind: 'lan',
+        outcome: errText.toLowerCase().includes('timeout') ? 'timeout' : 'refused',
+        mdnsDiscovered: this.discoveredHosts.length > 0,
+      });
+      this.statusMessage = this.lastDiagnostic.message;
+      console.log(`FREEREIN_E2E ${JSON.stringify({event: 'pair_error', error: errText})}`);
       this.emit();
       return false;
     }
   }
 
-  /** Connects to the paired PC via `Noise_KK` over the best available endpoint. */
-  async connectPairedPc(explicitUrl?: string): Promise<boolean> {
+  /** Connects to the paired PC via `Noise_KK` over the best available endpoint (including mDNS-discovered hosts). */
+  async connectPairedPc(explicitUrl?: string, isAutoReconnect = false): Promise<boolean> {
     if (!this.pairedPc) {
-      this.statusMessage = 'No paired PC stored yet';
+      this.statusMessage = 'Pair your computer first to connect';
       this.emit();
       return false;
     }
@@ -302,19 +527,35 @@ export class MobileSessionController {
     const staticPub = decodeBase64Url(this.pairedPc.pcStaticPublicKeyB64, 32);
     const signingPub = decodeBase64Url(this.pairedPc.pcSigningPublicKeyB64, 32);
     if (!staticPub || !signingPub) {
-      this.statusMessage = 'Stored PC keys are corrupt';
+      this.statusMessage = 'Stored device keys could not be loaded. Please pair again.';
       this.emit();
       return false;
     }
 
-    await this.disconnect();
-    const candidates = explicitUrl
-      ? [{kind: 'lan' as const, url: explicitUrl}]
-      : this.pairedPc.endpoints;
+    await this.disconnect(true);
+    this.connecting = !isAutoReconnect;
+    this.reconnecting = isAutoReconnect;
+    this.lastDiagnostic = null;
+    this.emit();
 
-    for (const ep of candidates) {
+    const candidateMap = new Map<string, ConnectionEndpoint>();
+    if (explicitUrl) {
+      candidateMap.set(explicitUrl, {kind: 'lan', url: explicitUrl});
+    } else {
+      for (const ep of this.pairedPc.endpoints) {
+        candidateMap.set(ep.url, ep);
+      }
+      // Include freshly mDNS-discovered LAN hosts in case PC IP changed via DHCP!
+      for (const host of this.discoveredHosts) {
+        if (!candidateMap.has(host.url)) {
+          candidateMap.set(host.url, {kind: 'lan', url: host.url});
+        }
+      }
+    }
+
+    for (const ep of candidateMap.values()) {
       try {
-        this.statusMessage = `Connecting (${ep.kind}) to ${ep.url}...`;
+        this.statusMessage = isAutoReconnect ? 'Reconnecting to your computer…' : 'Connecting to your computer…';
         this.emit();
 
         let transport: FrameTransport;
@@ -340,14 +581,18 @@ export class MobileSessionController {
         });
 
         this.channel = ch;
+        this.connecting = false;
+        this.reconnecting = false;
+        this.lastDiagnostic = null;
+        this.activeEndpointKind = ep.kind;
         this.activeModeLabel =
           ep.kind === 'lan'
-            ? 'Mode A · LAN Direct'
+            ? 'Local Wi-Fi'
             : ep.kind === 'private_network'
-              ? 'Mode B · Private Network'
-              : 'Mode C · Relay';
+              ? 'Private Network'
+              : 'Self-Hosted Relay';
         this.networkController?.onConnected(ep.kind, Date.now());
-        this.statusMessage = `Connected (${this.activeModeLabel})`;
+        this.statusMessage = `Connected via ${this.activeModeLabel}`;
         console.log(`FREEREIN_E2E ${JSON.stringify({event: 'kk_connected', mode: ep.kind, pcDeviceId: ch.peerDeviceId})}`);
         this.emit();
 
@@ -355,15 +600,54 @@ export class MobileSessionController {
         if (this.resumeCursor.lastSeqReceived > 0) {
           await ch.send('resume', {lastSeqReceived: this.resumeCursor.lastSeqReceived}, 'res-1');
         }
+        void this.syncWorkspaceCatalog();
         return true;
       } catch (err) {
-        this.statusMessage = `Connect failed on ${ep.url}: ${err instanceof Error ? err.message : String(err)}`;
-        this.emit();
+        const msg = err instanceof Error ? err.message : String(err);
+        const upper = msg.toUpperCase();
+        const wireCode =
+          parseErrorCode(msg) ??
+          (upper.includes('DEVICE_REVOKED') || upper.includes('4009')
+            ? ('DEVICE_REVOKED' as const)
+            : upper.includes('PAIRING_EXPIRED') || upper.includes('4010')
+              ? ('PAIRING_EXPIRED' as const)
+              : upper.includes('AUTH_FAILED') || upper.includes('4006') || upper.includes('DECRYPT_FAILED')
+                ? ('AUTH_FAILED' as const)
+                : undefined);
+        this.lastDiagnostic = wireCode
+          ? {
+              code: fromProtocolError(wireCode) ?? DiagnosticCode.AuthFailed,
+              message: diagnosticMessage(fromProtocolError(wireCode) ?? DiagnosticCode.AuthFailed),
+            }
+          : diagnoseConnectionFailure({
+              endpointKind: ep.kind,
+              outcome: msg.toLowerCase().includes('timeout') ? 'timeout' : 'refused',
+              mdnsDiscovered: this.discoveredHosts.length > 0,
+            });
       }
     }
 
+    this.connecting = false;
+    this.reconnecting = false;
+    this.statusMessage = this.lastDiagnostic?.message ?? 'Your computer appears offline.';
     console.log(`FREEREIN_E2E ${JSON.stringify({event: 'kk_failed', error: this.statusMessage})}`);
+    this.emit();
     return false;
+  }
+
+  async syncWorkspaceCatalog(): Promise<void> {
+    if (!this.channel) return;
+    try {
+      await this.channel.send('agent.list', {}, `al-${Date.now()}`);
+      await this.channel.send('project.list', {}, `pl-${Date.now()}`);
+      await this.channel.send(
+        'session.read',
+        this.activeSessionId ? {sessionId: this.activeSessionId} : {},
+        `sr-${Date.now()}`,
+      );
+    } catch {
+      // Ignore sync race if channel closed concurrently.
+    }
   }
 
   async sendPing(): Promise<void> {
@@ -372,31 +656,139 @@ export class MobileSessionController {
     await this.channel.send('ping', {}, `p-${this.lastPingSentAt}`);
   }
 
+  selectSession(sessionId: string): void {
+    this.activeSessionId = sessionId;
+    this.emit();
+    if (this.channel) {
+      void this.channel.send('session.read', {sessionId}, `sr-${Date.now()}`).catch(() => {});
+    }
+  }
+
   async startAgent(agent: string, projectId: string): Promise<void> {
     if (!this.channel) {
-      this.statusMessage = 'Connect to your PC first';
+      this.statusMessage = 'Connect to your computer first';
       this.emit();
       return;
     }
     if (!(await this.ensureBiometric('session_command'))) return;
-    await this.channel.send('agent.start', {agent, projectId, options: {}}, `st-${Date.now()}`);
-    this.appendConsole(`> Starting ${agent} on ${projectId}...`);
+    const effectiveProject = projectId || (agent === 'guided-demo' ? 'demo-workspace' : '');
+    if (!effectiveProject) {
+      this.statusMessage = 'Select a workspace folder first';
+      this.emit();
+      return;
+    }
+    await this.channel.send('agent.start', {agent, projectId: effectiveProject, options: {}}, `st-${Date.now()}`);
+    this.appendConsole(`> Starting ${agent} on ${effectiveProject}...`);
+    this.statusMessage = `Starting ${agent}…`;
+    this.emit();
   }
 
   async sendPrompt(text: string): Promise<void> {
     if (!this.channel || !this.activeSessionId) {
-      this.statusMessage = 'No active agent session';
+      this.statusMessage = 'Start or select an active session first';
       this.emit();
       return;
     }
     if (new TextEncoder().encode(text).length > 32 * 1024) {
-      this.statusMessage = 'Prompt too long (32 KiB max)';
+      this.statusMessage = 'Message too long (32 KiB max)';
       this.emit();
       return;
     }
     if (!(await this.ensureBiometric('session_command'))) return;
     await this.channel.send('agent.prompt', {sessionId: this.activeSessionId, text}, `pr-${Date.now()}`);
+    this.activityStore.addEvent({
+      id: `local-user-${Date.now()}`,
+      sessionId: this.activeSessionId,
+      sequence: ++this.streamSeqCounter,
+      timestampUtc: new Date().toISOString(),
+      kind: 'message',
+      title: 'You',
+      summary: text,
+      status: 'sent',
+    });
     this.appendConsole(`> ${text}`);
+    this.emit();
+  }
+
+  /* ---------------- DEDICATED QUESTION TAB ACTIONS ---------------- */
+
+  selectQuestionTab(questionId: string): void {
+    this.questionStore.selectTab(questionId);
+    this.emit();
+  }
+
+  jumpToNextPendingQuestion(): void {
+    this.questionStore.jumpToNextPending(this.activeSessionId);
+    this.emit();
+  }
+
+  toggleQuestionOption(questionId: string, optionId: string): void {
+    this.questionStore.toggleOption(questionId, optionId);
+    this.emit();
+  }
+
+  toggleQuestionOther(questionId: string): void {
+    this.questionStore.toggleOther(questionId);
+    this.emit();
+  }
+
+  setQuestionCustomText(questionId: string, text: string): void {
+    this.questionStore.setCustomText(questionId, text);
+    this.emit();
+  }
+
+  async submitQuestionAnswer(questionId: string): Promise<boolean> {
+    if (!this.channel) {
+      this.questionStore.markSubmitFailed(
+        questionId,
+        'Your phone is currently offline. Your draft is saved — tap Submit again once reconnected.',
+      );
+      this.emit();
+      return false;
+    }
+
+    const prep = this.questionStore.beginSubmit(questionId);
+    if (!prep.ok) {
+      this.emit();
+      return false;
+    }
+    this.emit();
+
+    try {
+      if (!(await this.ensureBiometric('session_command'))) {
+        this.questionStore.markSubmitFailed(questionId, 'Unlock cancelled. Your draft is preserved.');
+        this.emit();
+        return false;
+      }
+
+      const p = prep.payload;
+      await this.channel.send(
+        'agent.prompt',
+        {
+          sessionId: p.sessionId,
+          text: `[Answer] ${p.formattedSummary}`,
+          questionAnswer: {
+            questionId: p.questionId,
+            submissionId: p.submissionId,
+            selectedOptionIds: p.selectedOptionIds,
+            otherSelected: p.otherSelected,
+            customText: p.customText,
+          },
+        },
+        p.submissionId.slice(0, 64),
+      );
+      this.questionStore.markSubmitted(p.questionId, p.formattedSummary);
+      this.statusMessage = 'Answer sent to your agent';
+      this.emit();
+      return true;
+    } catch (err) {
+      this.questionStore.markSubmitFailed(
+        questionId,
+        `Could not send answer (${err instanceof Error ? err.message : 'network error'}). Your draft is preserved.`,
+      );
+      this.emit();
+      return false;
+    }
   }
 
   async resolvePermission(decision: 'allow' | 'deny', scope = 'once'): Promise<void> {
@@ -419,13 +811,33 @@ export class MobileSessionController {
     if (!this.channel || !this.activeSessionId) return;
     await this.channel.send('agent.stop', {sessionId: this.activeSessionId}, `sp-${Date.now()}`);
     this.appendConsole(`[stopped session ${this.activeSessionId}]`);
-    this.activeSessionId = null;
     this.emit();
   }
 
-  async disconnect(): Promise<void> {
+  /** Handles actionable deep links such as `freerein://session/<id>/question/<qid>`. */
+  handleDeepLink(url: string): 'pair' | 'activity' | null {
+    if (url.startsWith('freerein://pair?')) {
+      return 'pair';
+    }
+    const match = /^freerein:\/\/session\/([^/]+)(?:\/question\/([^/?]+))?/.exec(url);
+    if (match) {
+      const sid = decodeURIComponent(match[1]!);
+      const qid = match[2] ? decodeURIComponent(match[2]) : null;
+      this.activeSessionId = sid;
+      if (qid) {
+        this.questionStore.selectTab(qid);
+      }
+      this.recentNotification = null;
+      this.emit();
+      return 'activity';
+    }
+    return null;
+  }
+
+  async disconnect(silent = false): Promise<void> {
     const ch = this.channel;
     this.channel = null;
+    this.activeEndpointKind = undefined;
     this.activeModeLabel = 'Disconnected';
     if (ch) {
       await ch.close().catch(() => {});
@@ -434,17 +846,63 @@ export class MobileSessionController {
       await this.relayClient.close().catch(() => {});
       this.relayClient = null;
     }
-    this.emit();
+    if (!silent) {
+      this.emit();
+    }
   }
 
   async unpair(): Promise<void> {
-    await this.disconnect();
+    await this.disconnect(true);
     this.pairedPc = null;
     this.activeSessionId = null;
+    this.sessions = [];
     this.consoleLines = [];
+    this.lastDiagnostic = null;
     await saveKeystoreJson(PAIRED_PC_KEY, null);
-    this.statusMessage = 'Unpaired PC';
+    this.statusMessage = 'Computer removed from this phone';
     this.emit();
+  }
+
+  private setupNetworkController(pcDeviceId: string): void {
+    this.networkController?.dispose();
+    this.networkController = new MobileNetworkController(
+      pcDeviceId,
+      this.endpointBook,
+      this.tracker,
+      this.monitor,
+    );
+  }
+
+  private async executeNetworkAction(action: ReturnType<MobileNetworkController['handleNetworkChange']>): Promise<void> {
+    if (action.action === 'disconnect') {
+      await this.disconnect();
+      this.emitNotification('disconnected');
+    } else if (action.action === 'reconnect_now' && this.pairedPc && !this.connecting && !this.reconnecting) {
+      await this.connectPairedPc(undefined, true);
+    } else if (action.action === 'probe_liveness' && this.channel) {
+      void this.sendPing().catch(() => {
+        void this.connectPairedPc(undefined, true);
+      });
+    }
+  }
+
+  private emitNotification(
+    category: ActionableNotification['category'],
+    opts?: {sessionId?: string; questionId?: string; questionTabLabel?: string; sensitiveDetail?: string},
+  ): void {
+    const session = opts?.sessionId ? this.sessions.find(s => s.sessionId === opts.sessionId) : undefined;
+    const notif = buildActionableNotification(this.notificationPrefs, {
+      id: `n-${Date.now()}`,
+      category,
+      ...(opts?.sessionId ? {sessionId: opts.sessionId} : {}),
+      ...(session?.title ? {sessionTitle: session.title} : {}),
+      ...(opts?.questionId ? {questionId: opts.questionId} : {}),
+      ...(opts?.questionTabLabel ? {questionTabLabel: opts.questionTabLabel} : {}),
+      ...(opts?.sensitiveDetail ? {sensitiveDetail: opts.sensitiveDetail} : {}),
+    });
+    if (notif) {
+      this.recentNotification = notif;
+    }
   }
 
   private async runReceiveLoop(ch: SecureChannelClient): Promise<void> {
@@ -461,8 +919,87 @@ export class MobileSessionController {
           const rtt = this.lastPingSentAt > 0 ? Math.max(1, now - this.lastPingSentAt) : undefined;
           this.lastRttMs = rtt ?? null;
           this.networkController?.onBytesReceived(now, rtt);
-          this.statusMessage = `Pong received (${rtt ?? 0} ms)`;
+          this.statusMessage = `Connection healthy (${rtt ?? 0} ms)`;
           console.log(`FREEREIN_E2E ${JSON.stringify({event: 'pong', rttMs: rtt ?? 0})}`);
+        } else if (msg.kind === 'agent.list.result') {
+          if (Array.isArray(msg.body.adapters)) {
+            this.availableAgents = msg.body.adapters as AgentCapabilityInfo[];
+          }
+        } else if (msg.kind === 'session.status') {
+          if (msg.body.type === 'project_list' && Array.isArray(msg.body.projects)) {
+            this.availableProjects = msg.body.projects as AvailableProjectItem[];
+          } else if (msg.body.type === 'session_snapshot') {
+            if (Array.isArray(msg.body.sessions)) {
+              this.sessions = msg.body.sessions as AgentSessionSummary[];
+              if (!this.activeSessionId && this.sessions.length > 0) {
+                this.activeSessionId = this.sessions[0]!.sessionId;
+              }
+            }
+            if (Array.isArray(msg.body.questions)) {
+              for (const q of msg.body.questions as AgentQuestion[]) {
+                this.questionStore.upsertQuestion(q);
+              }
+            }
+            if (Array.isArray(msg.body.events)) {
+              for (const ev of msg.body.events as AgentActivityEvent[]) {
+                this.activityStore.addEvent(ev);
+              }
+            }
+          }
+        } else if (msg.kind === 'agent.lifecycle') {
+          const sid = typeof msg.body.sessionId === 'string' ? msg.body.sessionId : null;
+          const uiState = typeof msg.body.uiState === 'string' ? msg.body.uiState : String(msg.body.state ?? 'busy');
+          if (sid) {
+            if (!this.activeSessionId) this.activeSessionId = sid;
+            const idx = this.sessions.findIndex(s => s.sessionId === sid);
+            if (idx >= 0) {
+              const updated = [...this.sessions];
+              updated[idx] = {...updated[idx]!, state: uiState};
+              this.sessions = updated;
+            } else {
+              this.sessions = [
+                {
+                  sessionId: sid,
+                  agent: String(msg.body.agent ?? 'agent'),
+                  projectId: String(msg.body.projectId ?? 'workspace'),
+                  state: uiState,
+                  startedAtUtc: new Date().toISOString(),
+                  title: typeof msg.body.title === 'string' && msg.body.title ? msg.body.title : `${String(msg.body.agent ?? 'Agent')} · ${String(msg.body.projectId ?? 'workspace')}`,
+                },
+                ...this.sessions,
+              ];
+            }
+            if (uiState === 'exited' || uiState === 'completed') {
+              this.emitNotification('completed', {sessionId: sid});
+            }
+          }
+        } else if (msg.kind === 'agent.response') {
+          const rType = msg.body.type;
+          if (rType === 'activity' && msg.body.event && typeof msg.body.event === 'object') {
+            const ev = msg.body.event as AgentActivityEvent;
+            if (!this.activeSessionId) this.activeSessionId = ev.sessionId;
+            this.structuredSessions.add(ev.sessionId);
+            this.activityStore.addEvent(ev);
+            if (ev.kind === 'error') {
+              this.emitNotification('error', {sessionId: ev.sessionId, sensitiveDetail: ev.summary});
+            }
+          } else if (rType === 'question' && msg.body.question && typeof msg.body.question === 'object') {
+            const q = msg.body.question as AgentQuestion;
+            if (!this.activeSessionId) this.activeSessionId = q.sessionId;
+            const {added} = this.questionStore.upsertQuestion(q);
+            if (added && q.status === 'pending') {
+              this.emitNotification('question', {
+                sessionId: q.sessionId,
+                questionId: q.questionId,
+                questionTabLabel: q.tabLabel,
+                sensitiveDetail: q.prompt,
+              });
+            }
+          } else if (rType === 'question_state' && typeof msg.body.questionId === 'string') {
+            const st = String(msg.body.status ?? 'answered') as AgentQuestion['status'] | 'error';
+            const message = typeof msg.body.message === 'string' ? msg.body.message : null;
+            this.questionStore.applyRemoteState(msg.body.questionId, st, message);
+          }
         } else if (msg.kind === 'agent.stream') {
           const sid = typeof msg.body.sessionId === 'string' ? msg.body.sessionId : null;
           const stream = typeof msg.body.stream === 'string' ? msg.body.stream : 'stdout';
@@ -470,6 +1007,14 @@ export class MobileSessionController {
           if (sid) this.activeSessionId = sid;
           if (chunk.length > 0) {
             this.appendConsole(chunk.replace(/\n$/, ''));
+            if (sid) {
+              if (this.structuredSessions.has(sid)) {
+                // Structured activity cards are already arriving for this session; keep raw stream strictly for Raw Terminal view.
+                this.activityStore.appendRaw(sid, chunk);
+              } else {
+                this.activityStore.ingestLegacyStreamChunk(sid, stream, chunk, ++this.streamSeqCounter);
+              }
+            }
             const credit = this.creditGrantor.onBytesConsumed(stream, new TextEncoder().encode(chunk).length);
             if (credit) {
               await ch.send('credit', {stream: credit.stream, bytes: credit.bytes});
@@ -479,18 +1024,27 @@ export class MobileSessionController {
             this.appendConsole('[session exited]');
           }
         } else if (msg.kind === 'permission.request') {
+          const sid = String(msg.body.sessionId ?? this.activeSessionId ?? '');
+          const tool = String(msg.body.tool ?? 'tool');
+          const summary = String(msg.body.summary ?? 'Agent requested permission');
           this.pendingPermission = {
             requestId: String(msg.body.requestId ?? ''),
-            sessionId: String(msg.body.sessionId ?? this.activeSessionId ?? ''),
-            tool: String(msg.body.tool ?? 'tool'),
-            summary: String(msg.body.summary ?? 'Agent requested permission'),
+            sessionId: sid,
+            tool,
+            summary,
           };
+          this.emitNotification('approval', {sessionId: sid, sensitiveDetail: `${tool}: ${summary}`});
         } else if (msg.kind === 'error') {
           const code = String(msg.body.code ?? 'ERROR');
           if (code === 'RESUME_GAP') {
             this.resumeCursor.onResumeGap();
           }
-          this.statusMessage = `PC error: ${code}`;
+          const parsedCode = parseErrorCode(code);
+          const diagCode = parsedCode ? fromProtocolError(parsedCode) : undefined;
+          if (diagCode) {
+            this.lastDiagnostic = {code: diagCode, message: diagnosticMessage(diagCode)};
+          }
+          this.statusMessage = this.lastDiagnostic?.message ?? `PC reported: ${code}`;
           this.appendConsole(`[error: ${code}]`);
         }
 
@@ -501,12 +1055,14 @@ export class MobileSessionController {
         this.emit();
       }
     } catch (err) {
-      this.statusMessage = `Connection closed: ${err instanceof Error ? err.message : String(err)}`;
+      this.statusMessage = `Connection interrupted: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
       if (this.channel === ch) {
         this.channel = null;
+        this.activeEndpointKind = undefined;
         this.activeModeLabel = 'Disconnected';
         console.log(`FREEREIN_E2E ${JSON.stringify({event: 'channel_closed'})}`);
+        this.emitNotification('disconnected');
         this.emit();
       }
     }
@@ -525,27 +1081,10 @@ export class MobileSessionController {
     if (ok) {
       this.biometricGuard.recordUnlock();
     } else {
-      this.statusMessage = 'Biometric check cancelled';
+      this.statusMessage = 'Unlock cancelled';
       this.emit();
     }
     return ok;
-  }
-
-  private extractFirstWsUrl(qrUri: string): string | null {
-    const parsed = parsePairingUri(qrUri, Math.floor(Date.now() / 1000));
-    if (!parsed.ok) {
-      this.statusMessage = `QR parse error: ${parsed.error.code} (${parsed.error.detail})`;
-      return null;
-    }
-    for (const lan of parsed.value.lanEndpoints) {
-      const ep = parseManualEndpoint(lan, 'lan');
-      if (ep.ok) return ep.value.url;
-    }
-    if (parsed.value.relayUrl) {
-      return parsed.value.relayUrl;
-    }
-    this.statusMessage = 'No reachable endpoint found in QR URI';
-    return null;
   }
 
   private appendConsole(line: string): void {
@@ -566,6 +1105,7 @@ export class MobileSessionController {
       biometricMode: this.biometricGuard.mode,
       relayUrl: this.relayUrl,
       relaySpkiPin: this.relaySpkiPin,
+      notificationPrefs: this.notificationPrefs,
     } satisfies StoredSettings);
   }
 
@@ -576,4 +1116,3 @@ export class MobileSessionController {
     }
   }
 }
-

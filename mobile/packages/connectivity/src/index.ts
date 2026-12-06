@@ -129,3 +129,41 @@ export {
   type MobilePairingResult,
   type SecureChannelClientOptions,
 } from './secure-channel';
+export {
+  FREEREIN_COLORS,
+  FREEREIN_RADIUS,
+  FREEREIN_SPACING,
+  FREEREIN_TYPOGRAPHY,
+  contrastRatio,
+  relativeLuminance,
+} from './design-tokens';
+export {
+  ActivityFeedStore,
+  parseAnsiSegments,
+  stripAnsi,
+  type ActivityEventKind,
+  type AgentActivityEvent,
+  type AgentCapabilityInfo,
+  type AgentSessionSummary,
+  type AnsiSegment,
+} from './agent-events';
+export {
+  QuestionTabsStore,
+  type AgentQuestion,
+  type QuestionDraft,
+  type QuestionInputMode,
+  type QuestionOption,
+  type QuestionStatus,
+  type QuestionSubmissionPayload,
+  type QuestionValidationResult,
+} from './questions';
+export {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  buildActionableNotification,
+  describeConnectionStatus,
+  type ActionableNotification,
+  type DiscoveredHost,
+  type HumanConnectionState,
+  type HumanConnectionStatus,
+  type NotificationPreferences,
+} from './connectivity-ux';

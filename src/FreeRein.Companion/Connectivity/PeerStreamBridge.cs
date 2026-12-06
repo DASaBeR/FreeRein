@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using FreeRein.Companion.Models;
 using FreeRein.Connectivity;
 using FreeRein.Connectivity.Protocol;
 using FreeRein.Connectivity.Transport;
@@ -38,6 +39,11 @@ public sealed class PeerStreamBridgeOptions
 /// </summary>
 public sealed class PeerStreamBridge : IDisposable
 {
+    private static readonly JsonSerializerOptions CamelJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
     private readonly PeerStreamBridgeOptions options;
     private readonly ConcurrentDictionary<string, PeerState> peers = new(StringComparer.Ordinal);
     private bool disposed;
@@ -94,6 +100,105 @@ public sealed class PeerStreamBridge : IDisposable
         PeerState state = GetOrCreatePeer(peerDeviceId);
         string bodyJson = $"{{\"requestId\":{JsonSerializer.Serialize(requestId)},\"sessionId\":{JsonSerializer.Serialize(sessionId)},\"tool\":{JsonSerializer.Serialize(tool)},\"summary\":{JsonSerializer.Serialize(summary)}}}";
         state.Flow.TryEnqueueInteractive("permission.request", requestId, Encoding.UTF8.GetBytes(bodyJson));
+        await PumpAsync(state, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Enqueues a normalized structured activity event over protocol v1 <c>agent.response</c>.</summary>
+    public ValueTask EnqueueActivityEventAsync(
+        string peerDeviceId,
+        NormalizedActivityEvent activityEvent,
+        CancellationToken cancellationToken = default)
+    {
+        object payload = new { type = "activity", @event = activityEvent };
+        return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", activityEvent.Id, payload, cancellationToken);
+    }
+
+    /// <summary>Enqueues an interactive agent question over protocol v1 <c>agent.response</c> (preempts bulk output).</summary>
+    public ValueTask EnqueueAgentQuestionAsync(
+        string peerDeviceId,
+        AgentQuestion question,
+        CancellationToken cancellationToken = default)
+    {
+        object payload = new { type = "question", question };
+        return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", question.QuestionId, payload, cancellationToken);
+    }
+
+    /// <summary>Enqueues a question state transition (<c>answered</c>, <c>expired</c>, <c>cancelled</c>, <c>error</c>).</summary>
+    public ValueTask EnqueueQuestionStateAsync(
+        string peerDeviceId,
+        string questionId,
+        string sessionId,
+        string status,
+        string? message = null,
+        CancellationToken cancellationToken = default)
+    {
+        object payload = new { type = "question_state", questionId, sessionId, status, message };
+        return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", $"qs-{questionId}", payload, cancellationToken);
+    }
+
+    /// <summary>Enqueues a protocol v1 <c>agent.lifecycle</c> state transition.</summary>
+    public ValueTask EnqueueLifecycleAsync(
+        string peerDeviceId,
+        string sessionId,
+        string state,
+        string? agent = null,
+        string? projectId = null,
+        string? title = null,
+        CancellationToken cancellationToken = default)
+    {
+        // Map extended UI states cleanly onto the v1 enum values ("started", "idle", "busy", "exited", "crashed")
+        // while preserving rich UI state in the optional uiState field (ADR-005).
+        string v1State = state switch
+        {
+            "started" => "started",
+            "idle" => "idle",
+            "busy" or "running" => "busy",
+            "exited" or "completed" => "exited",
+            "crashed" or "failed" => "crashed",
+            "waiting_for_input" => "idle",
+            _ => "busy",
+        };
+        object payload = new { sessionId, state = v1State, uiState = state, agent, projectId, title };
+        return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.lifecycle", $"lc-{sessionId}", payload, cancellationToken);
+    }
+
+    /// <summary>Enqueues a protocol v1 <c>agent.list.result</c> response.</summary>
+    public ValueTask EnqueueAgentListResultAsync(
+        string peerDeviceId,
+        string? corr,
+        object body,
+        CancellationToken cancellationToken = default) =>
+        EnqueueInteractiveJsonAsync(peerDeviceId, "agent.list.result", corr, body, cancellationToken);
+
+    /// <summary>Enqueues a protocol v1 <c>session.status</c> snapshot or project list response.</summary>
+    public ValueTask EnqueueSessionStatusAsync(
+        string peerDeviceId,
+        string? corr,
+        object body,
+        CancellationToken cancellationToken = default) =>
+        EnqueueInteractiveJsonAsync(peerDeviceId, "session.status", corr, body, cancellationToken);
+
+    private async ValueTask EnqueueInteractiveJsonAsync(
+        string peerDeviceId,
+        string kind,
+        string? corr,
+        object payload,
+        CancellationToken cancellationToken)
+    {
+        if (string.Equals(peerDeviceId, "LOCAL_COMPANION", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        PeerState state = GetOrCreatePeer(peerDeviceId);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(payload, CamelJson);
+        if (bytes.Length > ProtocolConstants.MaxInnerMessageBytes - 512)
+        {
+            return;
+        }
+
+        string? safeCorr = corr is not null && HeaderRules.IsValidIdentifier(corr, 64) ? corr : null;
+        state.Flow.TryEnqueueInteractive(kind, safeCorr, bytes);
         await PumpAsync(state, cancellationToken).ConfigureAwait(false);
     }
 

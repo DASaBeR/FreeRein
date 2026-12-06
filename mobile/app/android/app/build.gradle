@@ -53,3 +53,8 @@ dependencies {
     }
 }
 
+// Track @freerein/connectivity TS sources in Gradle up-to-date checks so JS bundle rebuilds when shared code changes.
+tasks.matching { it.name.startsWith("createBundle") && it.name.endsWith("JsAndAssets") }.configureEach {
+    inputs.dir(file("../../../packages/connectivity/src"))
+}
+

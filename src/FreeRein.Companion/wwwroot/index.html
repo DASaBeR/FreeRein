@@ -4,213 +4,411 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>FreeRein PC Companion</title>
-  <style>
-    :root { --bg:#0f172a; --card:#1e293b; --text:#f1f5f9; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
-    * { box-sizing: border-box; }
-    body { margin:0; font-family: system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--text); padding:24px; }
-    h1 { margin:0 0 4px; font-size:22px; }
-    .sub { color:var(--muted); margin:0 0 20px; font-size:13px; }
-    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; }
-    .card { background:var(--card); border:1px solid #334155; border-radius:10px; padding:16px; }
-    .card h2 { margin:0 0 12px; font-size:15px; color:var(--accent); }
-    table { width:100%; border-collapse:collapse; font-size:12px; }
-    th, td { text-align:left; padding:6px 8px; border-bottom:1px solid #334155; }
-    th { color:var(--muted); font-weight:600; }
-    button { background:var(--accent); color:#0f172a; border:none; border-radius:6px; padding:6px 12px; font-weight:600; cursor:pointer; margin-right:6px; }
-    button.danger { background:var(--err); color:#fff; }
-    button.secondary { background:#334155; color:var(--text); }
-    input[type=text] { background:#0f172a; color:var(--text); border:1px solid #475569; border-radius:6px; padding:6px 8px; width:100%; margin-bottom:8px; }
-    label { display:block; font-size:12px; margin:4px 0; }
-    .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; background:#334155; }
-    .pill.ok { background:rgba(34,197,94,.2); color:var(--ok); }
-    .pill.warn { background:rgba(245,158,11,.2); color:var(--warn); }
-    .pill.err { background:rgba(239,68,68,.2); color:var(--err); }
-    .sas-box { border:1px solid var(--warn); background:rgba(245,158,11,.1); border-radius:8px; padding:12px; margin:8px 0; }
-    .sas-code { font-size:28px; font-weight:700; letter-spacing:4px; color:var(--warn); margin:4px 0; }
-    #qrBox { margin-top:12px; }
-    code { font-size:11px; color:#cbd5e1; word-break:break-all; }
-  </style>
+  <meta name="theme-color" content="#276B58" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <h1>FreeRein PC Companion</h1>
-  <p class="sub">Localhost-only control plane (127.0.0.1) &middot; DPAPI Keys &amp; Pairs &middot; QR/SAS Pairing &middot; Pair Policies (ADR-010) &middot; Metadata-only Audit Log</p>
+  <a class="skip-link" href="#mainContent">Skip to main workspace</a>
 
-  <div class="grid">
-    <section class="card">
-      <h2>Diagnostics &amp; Firewall</h2>
-      <div id="diag">Loading...</div>
-    </section>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <img src="/brand/freerein-symbol-mono-white.svg" alt="" width="22" height="22" />
+        </span>
+        <div>
+          <h1 class="brand-title">FreeRein PC Companion</h1>
+          <p class="brand-sub" id="hostSubtitle">Self-hosted remote control for your coding agents</p>
+        </div>
+      </div>
 
-    <section class="card">
-      <h2>QR Pairing &amp; Live SAS Approval</h2>
-      <div>
-        <button onclick="startPairing()">Generate QR Code</button>
-        <button class="secondary" onclick="cancelPairing()">Cancel</button>
-        <section class="card">
-      <h2>Project Registry (Allowed Local Paths)</h2>
-      <input id="projId" type="text" placeholder="Project ID (e.g. freerein-core)" />
-      <input id="projPath" type="text" placeholder="Local directory path (e.g. D:\Programming\FreeRein)" />
-      <button onclick="saveProject()">Register Project</button>
-      <div id="projList" class="sub" style="margin-top:8px;">Loading...</div>
-    </section>
+      <div class="status-cluster" aria-live="polite">
+        <span class="pill jade" id="topConnPill">Starting…</span>
+        <span class="pill" id="topDevicesPill">0 phones connected</span>
+        <span class="pill coral" id="topQuestionsPill" style="display:none;">0 questions waiting</span>
+      </div>
+    </header>
+
+    <div class="workspace-body">
+      <nav class="side-nav" aria-label="Main navigation">
+        <button class="nav-btn" data-view="workspace" aria-current="page" onclick="switchView('workspace')">
+          <span>Sessions &amp; Activity</span>
+          <span class="badge-count" id="navQBadge" style="display:none;">0</span>
+        </button>
+        <button class="nav-btn" data-view="devices" onclick="switchView('devices')">
+          <span>Devices &amp; Pairing</span>
+          <span class="badge-count" id="navSasBadge" style="display:none;">!</span>
+        </button>
+        <button class="nav-btn" data-view="connectivity" onclick="switchView('connectivity')">
+          <span>Connectivity</span>
+        </button>
+        <button class="nav-btn" data-view="projects" onclick="switchView('projects')">
+          <span>Workspaces &amp; Agents</span>
+        </button>
+        <button class="nav-btn" data-view="settings" onclick="switchView('settings')">
+          <span>Settings &amp; Security</span>
+        </button>
+
+        <div class="nav-footer">
+          <div><strong>Private &amp; Local</strong></div>
+          <div>Dashboard served only on this computer (127.0.0.1). No cloud required.</div>
+        </div>
+      </nav>
+
+      <main class="main-content" id="mainContent">
+        <!-- Contextual First-Run Onboarding Guide -->
+        <section class="onboarding-card" id="onboardingCard" aria-label="Quick setup checklist">
+          <div class="onboarding-header">
+            <div>
+              <h2 style="margin:0;font-size:17px;">Welcome to FreeRein</h2>
+              <p class="muted" style="margin:2px 0 0;">Control the AI coding agents on this computer from your phone in three simple steps.</p>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-sm" onclick="startGuidedDemo()">Try Interactive Demo</button>
+              <button class="btn btn-ghost btn-sm" onclick="dismissOnboarding()">Dismiss</button>
+            </div>
+          </div>
+          <div class="onboarding-steps" id="onboardingSteps"></div>
+        </section>
+
+        <!-- VIEW 1: SESSIONS, QUESTIONS & LIVE AGENT ACTIVITY -->
+        <section class="view-panel active" id="view-workspace" aria-label="Sessions and live activity">
+          <div class="section-head">
+            <div>
+              <h2>Sessions &amp; Agent Activity</h2>
+              <p>Follow live progress, review tool commands, approve actions, and answer agent questions in dedicated tabs.</p>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-secondary" onclick="startGuidedDemo()">Try Interactive Demo</button>
+              <button class="btn" onclick="toggleStartForm()">+ New Session</button>
+            </div>
+          </div>
+
+          <div class="card" id="startSessionCard" style="display:none;margin-bottom:16px;">
+            <h3>Start an Agent Session</h3>
+            <p class="muted" style="margin-top:0;">Pick a coding agent installed on this computer and an approved workspace folder.</p>
+            <div class="grid-3">
+              <div class="field">
+                <label for="startAgentSelect">Agent</label>
+                <select class="select" id="startAgentSelect"></select>
+              </div>
+              <div class="field">
+                <label for="startProjectSelect">Workspace Folder</label>
+                <select class="select" id="startProjectSelect"></select>
+              </div>
+              <div class="field">
+                <label for="startTitleInput">Session Name (optional)</label>
+                <input class="input" id="startTitleInput" type="text" placeholder="e.g., Fix login flow" maxlength="80" />
+              </div>
+            </div>
+            <div class="btn-row">
+              <button class="btn" onclick="startSelectedSession()">Start Session</button>
+              <button class="btn btn-secondary" onclick="toggleStartForm(false)">Cancel</button>
+              <span class="muted" id="startSessionStatus" role="status"></span>
+            </div>
+          </div>
+
+          <div class="workspace-split">
+            <!-- Session List -->
+            <aside class="session-pane" aria-label="Agent sessions">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                <h3 style="margin:0;font-size:15px;">Sessions</h3>
+                <span class="pill" id="sessionCountPill">0</span>
+              </div>
+              <label for="sessionSearchInput" class="sr-only">Filter sessions</label>
+              <input class="input" id="sessionSearchInput" type="search" placeholder="Search sessions…" oninput="renderSessions()" />
+              <div class="session-list" id="sessionList" role="list"></div>
+            </aside>
+
+            <!-- Active Session Main Area -->
+            <div id="activeSessionColumn">
+              <!-- Dedicated Agent Question Tabs -->
+              <section class="questions-card" id="questionsCard" style="display:none;" aria-label="Agent questions requiring your answer">
+                <div class="questions-header">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <h3 style="margin:0;font-size:16px;">Questions</h3>
+                    <span class="pill coral" id="pendingQuestionsBadge">0 pending</span>
+                    <span class="pill info" id="newQuestionNotice" style="display:none;">New question arrived</span>
+                  </div>
+                  <button class="btn btn-secondary btn-sm" id="nextPendingBtn" onclick="jumpToNextPendingQuestion()">Next unanswered</button>
+                </div>
+
+                <div class="question-tablist" id="questionTablist" role="tablist" aria-label="Pending and answered agent questions"></div>
+                <div id="questionTabpanel" role="tabpanel" tabindex="0"></div>
+              </section>
+
+              <!-- Explicit Permission Approval Requests -->
+              <section class="perm-banner" id="permissionsBanner" style="display:none;" aria-label="Pending approval requests">
+                <div style="font-weight:700;margin-bottom:6px;">Approval Required — Agent paused until you decide</div>
+                <div id="permissionsList"></div>
+              </section>
+
+              <!-- Live Activity & Terminal Workspace -->
+              <section class="activity-panel" aria-label="Agent activity and terminal output">
+                <div class="activity-toolbar">
+                  <div style="min-width:0;">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <h3 id="activeSessionTitle" style="margin:0;font-size:16px;">No session selected</h3>
+                      <span class="pill" id="activeSessionStatusPill">Idle</span>
+                    </div>
+                    <div class="muted" id="activeSessionMeta">Start a real agent or click "Try Interactive Demo" to explore.</div>
+                  </div>
+                  <div class="btn-row" id="activeSessionActions" style="display:none;">
+                    <button class="btn btn-secondary btn-sm" onclick="renameActiveSession()">Rename</button>
+                    <button class="btn btn-danger btn-sm" id="stopSessionBtn" onclick="stopActiveSession()">Stop Session</button>
+                  </div>
+                </div>
+
+                <div class="activity-controls">
+                  <label for="activitySearch" class="sr-only">Search session activity</label>
+                  <input class="input" id="activitySearch" type="search" placeholder="Search messages, tools, or output…" style="max-width:260px;min-height:34px;padding:5px 10px;" oninput="renderActivity()" />
+                  <label for="activityFilter" class="sr-only">Filter event type</label>
+                  <select class="select" id="activityFilter" style="width:auto;min-height:34px;padding:4px 10px;" onchange="renderActivity()">
+                    <option value="all">All events</option>
+                    <option value="message">Messages</option>
+                    <option value="command">Commands</option>
+                    <option value="tool">Tool activity</option>
+                    <option value="file_change">File changes</option>
+                    <option value="terminal">Terminal output</option>
+                    <option value="error">Errors &amp; warnings</option>
+                  </select>
+                  <button class="btn btn-secondary btn-sm" id="toggleRawBtn" onclick="toggleRawView()">Raw terminal</button>
+                  <button class="btn btn-secondary btn-sm" onclick="copyActivityOutput()">Copy output</button>
+                </div>
+
+                <div class="terminal-stream" id="activityStream" role="log" aria-live="polite" aria-label="Live agent output">
+                  <div class="empty-box" style="background:rgba(255,255,255,0.04);border-color:var(--term-border);color:var(--term-muted);">
+                    No activity yet. Start a session or try the Interactive Demo to see live streaming tool activity, terminal output, and question tabs.
+                  </div>
+                </div>
+                <div style="background:var(--term-bg);padding:0 16px 10px;display:flex;justify-content:flex-end;">
+                  <button class="btn btn-sm jump-latest" id="jumpLatestBtn" onclick="scrollActivityToBottom()">Jump to latest</button>
+                </div>
+
+                <form class="composer" onsubmit="sendSessionMessage(event)">
+                  <label for="composerInput" class="sr-only">Send a message to the agent</label>
+                  <input class="input" id="composerInput" type="text" placeholder="Send a follow-up instruction to the active agent…" disabled />
+                  <button class="btn" id="composerSendBtn" type="submit" disabled>Send</button>
+                </form>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: DEVICES & PAIRING -->
+        <section class="view-panel" id="view-devices" aria-label="Devices and pairing">
+          <div class="section-head">
+            <div>
+              <h2>Devices &amp; Pairing</h2>
+              <p>Connect your phone securely with a one-time QR code and a 6-digit verification match.</p>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <section class="card">
+              <h3>Pair a Phone</h3>
+              <p class="muted" style="margin-top:0;">
+                1. Click <strong>Show Pairing QR</strong> below.<br />
+                2. Scan it with FreeRein on your phone (or copy the one-time link if your camera isn't handy).<br />
+                3. Confirm the same 6-digit code appears on both screens.
+              </p>
+              <div class="btn-row">
+                <button class="btn" id="startPairingBtn" onclick="startPairing()">Show Pairing QR</button>
+                <button class="btn btn-secondary" id="copyPairingBtn" style="display:none;" onclick="copyPairingLink()">Copy Pairing Link</button>
+                <button class="btn btn-ghost" id="cancelPairingBtn" style="display:none;" onclick="cancelPairing()">Cancel</button>
+              </div>
+              <div id="qrBox" aria-live="polite"></div>
+              <div id="sasBox" aria-live="assertive"></div>
+            </section>
+
+            <section class="card">
+              <h3>Device Access Control</h3>
+              <p class="muted" style="margin-top:0;">Choose which workspace folders and actions a paired phone is allowed to use. New phones start with no access until you save permissions here.</p>
+              <div class="field">
+                <label for="polDeviceSelect">Paired Phone</label>
+                <select class="select" id="polDeviceSelect" onchange="loadSelectedDevicePolicy()">
+                  <option value="">Select a paired phone…</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="polDeviceManual">Or Device ID</label>
+                <input class="input mono" id="polDeviceManual" type="text" placeholder="Selected automatically when you pick a phone above" />
+              </div>
+              <div class="field">
+                <label>Allowed Workspaces</label>
+                <div id="polProjectCheckboxes" class="muted">Add a workspace folder first in Workspaces &amp; Agents.</div>
+              </div>
+              <label class="check-row"><input id="polStart" type="checkbox" checked /> <span>May start agent sessions</span></label>
+              <label class="check-row"><input id="polStop" type="checkbox" checked /> <span>May stop running sessions</span></label>
+              <label class="check-row"><input id="polPrompt" type="checkbox" checked /> <span>May send messages &amp; answer questions</span></label>
+              <label class="check-row"><input id="polPerm" type="checkbox" checked /> <span>May approve or deny permission requests (never automatic)</span></label>
+              <label class="check-row"><input id="polRead" type="checkbox" checked /> <span>May view live activity &amp; session status</span></label>
+              <div class="btn-row" style="margin-top:10px;">
+                <button class="btn" onclick="savePolicy()">Save Access Permissions</button>
+                <span class="muted" id="polStatus" role="status"></span>
+              </div>
+            </section>
+          </div>
+
+          <section class="card" style="margin-top:16px;">
+            <h3>Paired Phones</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Device</th><th>Platform</th><th>Status</th><th>Access</th><th>Action</th></tr>
+                </thead>
+                <tbody id="pairsBody"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <!-- VIEW 3: CONNECTIVITY & DIAGNOSTICS -->
+        <section class="view-panel" id="view-connectivity" aria-label="Connectivity and diagnostics">
+          <div class="section-head">
+            <div>
+              <h2>Connectivity &amp; Diagnostics</h2>
+              <p>See how your phone can reach this computer without needing to understand IP addresses or ports.</p>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-secondary" onclick="copySupportDiagnostics()">Copy Diagnostics Summary</button>
+              <button class="btn" onclick="runSelfTest()">Run Connection Check</button>
+            </div>
+          </div>
+
+          <div class="grid-3" id="connectivityModeCards"></div>
+
+          <section class="card" style="margin-top:16px;">
+            <h3>Connection Health &amp; Guidance</h3>
+            <div id="connectivityHints" class="muted">Checking your local network…</div>
+            <div id="selfTestResults" style="margin-top:12px;"></div>
+
+            <details class="tech-drawer">
+              <summary>Technical details (addresses, firewall commands, device identity)</summary>
+              <div id="techDetailsBox" style="margin-top:10px;"></div>
+            </details>
+          </section>
+        </section>
+
+        <!-- VIEW 4: WORKSPACES & AGENTS -->
+        <section class="view-panel" id="view-projects" aria-label="Workspaces and agent compatibility">
+          <div class="section-head">
+            <div>
+              <h2>Workspaces &amp; Agents</h2>
+              <p>Choose which folders on this computer agents may work in, and see what each coding agent supports.</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Approved Workspace Folders</h3>
+            <p class="muted" style="margin-top:0;">Phones can only pick from workspaces you register here — they can never browse arbitrary folders on your computer.</p>
+            <div class="grid-3">
+              <div class="field">
+                <label for="projId">Short Workspace ID</label>
+                <input class="input" id="projId" type="text" placeholder="e.g. my-app" />
+              </div>
+              <div class="field">
+                <label for="projName">Friendly Name (optional)</label>
+                <input class="input" id="projName" type="text" placeholder="e.g. My Web App" />
+              </div>
+              <div class="field">
+                <label for="projPath">Folder Path on This PC</label>
+                <input class="input" id="projPath" type="text" placeholder="e.g. D:\Projects\MyApp" />
+              </div>
+            </div>
+            <div class="btn-row">
+              <button class="btn" onclick="saveProject()">Add Workspace</button>
+              <span class="muted" id="projStatus" role="status"></span>
+            </div>
+            <div class="table-wrap" style="margin-top:14px;">
+              <table>
+                <thead><tr><th>Workspace</th><th>Folder</th><th>Action</th></tr></thead>
+                <tbody id="projTableBody"><tr><td colspan="3" class="muted">Loading…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Agent Compatibility Matrix</h3>
+            <p class="muted" style="margin-top:0;">FreeRein stays agent-agnostic and only enables interactive features that each agent actually exposes.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Agent</th>
+                    <th>Status</th>
+                    <th>Streaming</th>
+                    <th>Question Tabs</th>
+                    <th>Tool Events</th>
+                    <th>Approvals</th>
+                    <th>Notes</th>
+                  </tr>
+                </thead>
+                <tbody id="agentsMatrixBody"><tr><td colspan="7" class="muted">Loading…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: SETTINGS & SECURITY -->
+        <section class="view-panel" id="view-settings" aria-label="Settings and security">
+          <div class="section-head">
+            <div>
+              <h2>Settings &amp; Security</h2>
+              <p>Control notifications, privacy protections, and review your metadata-only security log.</p>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <section class="card">
+              <h3>Notification Preferences</h3>
+              <p class="muted" style="margin-top:0;">Choose which events should alert you and whether sensitive snippet text is hidden.</p>
+              <label class="check-row"><input id="notifQuestion" type="checkbox" /> <span>Alert when an agent asks a question</span></label>
+              <label class="check-row"><input id="notifApproval" type="checkbox" /> <span>Alert when an agent requests permission approval</span></label>
+              <label class="check-row"><input id="notifComplete" type="checkbox" /> <span>Alert when an agent finishes a task</span></label>
+              <label class="check-row"><input id="notifError" type="checkbox" /> <span>Alert on important errors</span></label>
+              <label class="check-row"><input id="notifDisconnect" type="checkbox" /> <span>Alert if connection becomes unavailable</span></label>
+              <label class="check-row"><input id="notifHideSensitive" type="checkbox" /> <span>Hide sensitive prompt/code content in notifications (recommended)</span></label>
+              <div class="btn-row" style="margin-top:10px;">
+                <button class="btn" onclick="saveNotificationPrefs()">Save Preferences</button>
+                <span class="muted" id="notifStatus" role="status"></span>
+              </div>
+            </section>
+
+            <section class="card">
+              <h3>Privacy &amp; Security Protections</h3>
+              <ul class="muted" style="padding-inline-start:18px;margin:8px 0 0;">
+                <li><strong>End-to-end encrypted:</strong> Noise XXpsk3 pairing + Noise KK reconnects using hardware/OS-protected keys (Windows DPAPI &amp; Android Keystore).</li>
+                <li><strong>No mandatory cloud:</strong> Connects over your own Wi-Fi, private VPN, or an optional Relay you host yourself.</li>
+                <li><strong>Explicit approvals:</strong> Permissions are never auto-approved; timeout or disconnect defaults to deny.</li>
+                <li><strong>Zero prompt logging:</strong> Audit entries below record only action metadata — never your prompts, answers, or code.</li>
+              </ul>
+            </section>
+          </div>
+
+          <section class="card" style="margin-top:16px;">
+            <h3>Security Audit Log (Metadata Only)</h3>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Time (UTC)</th><th>Device</th><th>Action</th><th>Workspace</th><th>Result</th><th>Note</th></tr></thead>
+                <tbody id="auditBody"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+      </main>
+    </div>
   </div>
-      <div id="qrBox"></div>
-      <div id="sasBox"></div>
-    </section>
 
-    <section class="card">
-      <h2>Pair Policy Editor</h2>
-      <input id="polDevice" type="text" placeholder="Mobile Device ID" />
-      <input id="polProjects" type="text" placeholder="Allowed projects (comma-separated, e.g. proj-alpha,proj-beta)" />
-      <label><input id="polStart" type="checkbox" /> May start agents</label>
-      <label><input id="polStop" type="checkbox" /> May stop agents</label>
-      <label><input id="polPrompt" type="checkbox" /> May send prompts</label>
-      <label><input id="polPerm" type="checkbox" /> May approve permissions (never auto-approved)</label>
-      <label><input id="polRead" type="checkbox" checked /> May read sessions</label>
-      <button onclick="savePolicy()">Save Policy</button>
-      <div id="polStatus" class="sub" style="margin-top:8px;"></div>
-    </section>
-    <section class="card">
-      <h2>Project Registry (Allowed Local Paths)</h2>
-      <input id="projId" type="text" placeholder="Project ID (e.g. freerein-core)" />
-      <input id="projPath" type="text" placeholder="Local directory path (e.g. D:\Programming\FreeRein)" />
-      <button onclick="saveProject()">Register Project</button>
-      <div id="projList" class="sub" style="margin-top:8px;">Loading...</div>
-    </section>
-  </div>
-
-  <section class="card" style="margin-top:16px;">
-    <h2>Paired Devices</h2>
-    <table>
-      <thead><tr><th>Device ID</th><th>Name</th><th>Platform</th><th>Status</th><th>Action</th></tr></thead>
-      <tbody id="pairsBody"><tr><td colspan="5">Loading...</td></tr></tbody>
-    </table>
-  </section>
-
-  <section class="card" style="margin-top:16px;">
-    <h2>Append-Only Audit Log (Metadata Only &mdash; Prompt Contents Never Recorded)</h2>
-    <table>
-      <thead><tr><th>UTC Time</th><th>Device</th><th>Kind</th><th>Seq</th><th>Project</th><th>Outcome</th><th>Reason</th></tr></thead>
-      <tbody id="auditBody"><tr><td colspan="7">Loading...</td></tr></tbody>
-    </table>
-  </section>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="/qr.js"></script>
-  <script>
-    async function refresh() {
-      const diag = await fetch('/api/diagnostics').then(r => r.json());
-      const fwRows = (diag.boundFirewall || []).map(b =>
-        `<p><strong>${b.endpoint}</strong> (${b.interfaceName || b.adapterKind || 'local'}): <span class="pill ${b.firewallStatus === 'Allowed' ? 'ok' : 'warn'}">${b.firewallStatus || 'Unknown'}</span> ${b.firewallSummary || ''}</p>`
-      ).join('');
-      document.getElementById('diag').innerHTML =
-        `<p><strong>Device ID:</strong> <code>${diag.deviceId}</code></p>` +
-        `<p><strong>Fingerprint:</strong> <code>${diag.fingerprint}</code></p>` +
-        `<p><strong>Listening:</strong> <code>${(diag.listeningEndpoints || []).join(', ') || 'none'}</code></p>` +
-        `<p><strong>Active paired devices:</strong> ${diag.pairedCount} &middot; <strong>Relay:</strong> ${diag.relayState}</p>` +
-        `<p><strong>Adapters:</strong> ${(diag.adapters || []).map(a => a.displayName).join(', ')}</p>` +
-        fwRows;
-
-      const pairs = await fetch('/api/pairs').then(r => r.json());
-      const pairsBody = document.getElementById('pairsBody');
-      if (!pairs.length) {
-        pairsBody.innerHTML = '<tr><td colspan="5" style="color:#94a3b8;">No devices paired yet.</td></tr>';
-      } else {
-        pairsBody.innerHTML = pairs.map(p => {
-          const status = p.revoked ? '<span class="pill err">Revoked</span>' : (p.connected ? '<span class="pill ok">Connected</span>' : '<span class="pill">Paired</span>');
-          const action = p.revoked ? '-' : `<button class="danger" onclick="revokePair('${p.deviceId}')">Revoke</button>`;
-          return `<tr><td><code>${p.deviceId}</code></td><td>${p.displayName}</td><td>${p.platform}</td><td>${status}</td><td>${action}</td></tr>`;
-        }).join('');
-      }
-
-      const sasList = await fetch('/api/pairing/sas').then(r => r.json());
-      document.getElementById('sasBox').innerHTML = sasList.map(s =>
-        `<div class="sas-box"><div><strong>Confirm pairing with ${s.peerDisplayName} (${s.peerPlatform})</strong></div>` +
-        `<div class="sas-code">${s.sasCode}</div>` +
-        `<div class="sub">Fingerprint: <code>${s.peerFingerprint}</code></div>` +
-        `<button onclick="resolveSas('${s.requestId}', true)">Approve</button>` +
-        `<button class="danger" onclick="resolveSas('${s.requestId}', false)">Reject</button></div>`
-      ).join('');
-
-      const projects = await fetch('/api/projects').then(r => r.json());
-      document.getElementById('projList').innerHTML = !projects.length
-        ? 'No projects registered yet.'
-        : projects.map(p => `<div><strong>${p.projectId}</strong> &rarr; <code>${p.workingDirectory}</code></div>`).join('');
-
-      const audit = await fetch('/api/audit?limit=100').then(r => r.json());
-      const body = document.getElementById('auditBody');
-      if (!audit.length) {
-        body.innerHTML = '<tr><td colspan="7" style="color:#94a3b8;">No remote actions recorded yet.</td></tr>';
-      } else {
-        body.innerHTML = audit.slice().reverse().map(e =>
-          `<tr><td>${e.timestampUtc}</td><td><code>${e.peerDeviceId}</code></td><td>${e.kind}</td><td>${e.seq}</td><td>${e.projectId || '-'}</td><td><span class="pill ${e.outcome === 1 ? 'ok' : 'err'}">${e.outcome}</span></td><td>${e.reason || '-'}</td></tr>`
-        ).join('');
-      }
-    }
-
-    async function startPairing() {
-      const res = await fetch('/api/pairing/start', { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) {
-        document.getElementById('qrBox').innerHTML = `<p class="pill err">${data.error || 'Failed to start pairing'}</p>`;
-        return;
-      }
-      const svg = window.FreeReinQr.renderQrSvg(data.qrUri);
-      document.getElementById('qrBox').innerHTML =
-        `<div>${svg}</div><p class="sub">Scan with FreeRein Mobile &middot; expires ${data.expiresAt}</p>`;
-    }
-
-    async function cancelPairing() {
-      await fetch('/api/pairing/cancel', { method: 'POST' });
-      document.getElementById('qrBox').innerHTML = '';
-    }
-
-    async function resolveSas(requestId, approved) {
-      await fetch(`/api/pairing/sas/${encodeURIComponent(requestId)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved })
-      });
-      await refresh();
-    }
-
-    async function revokePair(deviceId) {
-      await fetch(`/api/pairs/${encodeURIComponent(deviceId)}/revoke`, { method: 'POST' });
-      await refresh();
-    }
-
-    async function savePolicy() {
-      const id = document.getElementById('polDevice').value.trim();
-      if (!id) return;
-      const projects = document.getElementById('polProjects').value.split(',').map(s => s.trim()).filter(Boolean);
-      const res = await fetch(`/api/policies/${encodeURIComponent(id)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          allowedProjects: projects,
-          mayStartAgents: document.getElementById('polStart').checked,
-          mayStopAgents: document.getElementById('polStop').checked,
-          maySendPrompts: document.getElementById('polPrompt').checked,
-          mayApprovePermissions: document.getElementById('polPerm').checked,
-          mayReadSessions: document.getElementById('polRead').checked
-        })
-      });
-      document.getElementById('polStatus').textContent = res.ok ? `Saved policy for ${id}.` : 'Failed to save policy.';
-    }
-
-    async function saveProject() {
-      const id = document.getElementById('projId').value.trim();
-      const workingDirectory = document.getElementById('projPath').value.trim();
-      if (!id || !workingDirectory) return;
-      await fetch(`/api/projects/${encodeURIComponent(id)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workingDirectory })
-      });
-      await refresh();
-    }
-
-    refresh();
-    setInterval(refresh, 2000);
-  </script>
+  <script src="/app.js"></script>
 </body>
 </html>

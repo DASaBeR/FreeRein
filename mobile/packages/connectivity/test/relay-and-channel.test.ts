@@ -103,6 +103,21 @@ describe('TypeScript SecureChannelClient & RelayAuthClient (roadmap 8A)', () => 
     const gotPong = await mobCh.receive();
     expect(gotPong?.kind).toBe('pong');
 
+    // Regression test: verify directional m2p (mobile -> pc) and p2m (pc -> mobile) validation on receive()
+    await mobCh.send('agent.start', {agent: 'agy', projectId: 'freerein', options: {}}, 'c-start');
+    const gotStart = await pcCh.receive();
+    expect(gotStart?.kind).toBe('agent.start');
+    expect(gotStart?.body.agent).toBe('agy');
+
+    await pcCh.send(
+      'agent.stream',
+      {sessionId: 'agy-1', stream: 'stdout', chunk: '[antigravity] ready\n', eof: false},
+      'c-stream',
+    );
+    const gotStream = await mobCh.receive();
+    expect(gotStream?.kind).toBe('agent.stream');
+    expect(gotStream?.body.chunk).toBe('[antigravity] ready\n');
+
     await mobCh.close();
     await pcCh.close();
   });

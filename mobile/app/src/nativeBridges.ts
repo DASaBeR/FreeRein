@@ -2,6 +2,7 @@ import {NativeEventEmitter, NativeModules} from 'react-native';
 import {
   decodeBase64Url,
   restoreMobileIdentity,
+  type DiscoveredHost,
   type MobileDeviceIdentity,
   type NetworkAvailability,
   type NetworkTransportKind,
@@ -38,6 +39,50 @@ export function setRelaySpkiPins(pinsByHost: Record<string, string>): void {
 /** Triggers Android BiometricPrompt / device credential unlock. */
 export async function authenticateBiometric(title: string, subtitle: string): Promise<boolean> {
   return Boolean(await FreeReinBiometric.authenticate(title, subtitle));
+}
+
+/**
+ * Starts Android NsdManager local LAN auto-discovery for `_freerein._tcp` hosts (ADR-011).
+ * Returns an unsubscribe cleanup callback.
+ */
+export function startLocalHostDiscovery(onDiscovered: (host: DiscoveredHost) => void): () => void {
+  if (!FreeReinNet?.startDiscovery) {
+    return () => {};
+  }
+  const emitter = new NativeEventEmitter(FreeReinNet);
+  const sub = emitter.addListener(
+    'FreeReinMdnsResolved',
+    (raw: {name?: string; port?: number; addresses?: string[]}) => {
+      const addresses = Array.isArray(raw?.addresses) ? raw.addresses : [];
+      const port = typeof raw?.port === 'number' && raw.port > 0 ? raw.port : 47321;
+      const name = typeof raw?.name === 'string' && raw.name ? raw.name : 'FreeRein PC';
+      for (const addr of addresses) {
+        if (!addr || addr.startsWith('127.') || addr === '::1') continue;
+        const formattedHost = addr.includes(':') ? `[${addr}]` : addr;
+        onDiscovered({
+          name,
+          host: addr,
+          port,
+          url: `ws://${formattedHost}:${port}/ws`,
+          discoveredAtMs: Date.now(),
+        });
+      }
+    },
+  );
+  try {
+    FreeReinNet.startDiscovery('_freerein._tcp');
+  } catch {
+    // Best-effort LAN discovery; QR and manual endpoints remain available.
+  }
+
+  return () => {
+    sub.remove();
+    try {
+      FreeReinNet.stopDiscovery();
+    } catch {
+      // Ignore stop race on teardown.
+    }
+  };
 }
 
 /** Android non-VPN OS network monitor backed by `FreeReinNet` ConnectivityManager callback (ADR-013). */
@@ -77,4 +122,3 @@ export class AndroidNonVpnNetworkMonitor implements NonVpnNetworkMonitor {
     }
   }
 }
-

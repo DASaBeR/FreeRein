@@ -1,6 +1,7 @@
 using System.Net;
 using FreeRein.Companion.Adapters;
 using FreeRein.Companion.Connectivity;
+using FreeRein.Companion.Models;
 using FreeRein.Companion.Storage;
 using FreeRein.Connectivity;
 using FreeRein.Connectivity.Listener;
@@ -80,11 +81,18 @@ public sealed class Program
         });
 
         builder.Services.AddSingleton<PermissionRequestTracker>();
+        builder.Services.AddSingleton<QuestionRequestTracker>();
+        builder.Services.AddSingleton<SessionActivityStore>();
         builder.Services.AddSingleton<PendingSasCoordinator>();
         builder.Services.AddSingleton(sp =>
         {
             CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
             return new ProjectRegistry(opts.DataDir);
+        });
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            return new NotificationPreferencesStore(opts.DataDir);
         });
         builder.Services.AddSingleton(_ => new PeerStreamBridge());
 
@@ -96,12 +104,34 @@ public sealed class Program
         });
         builder.Services.AddSingleton<IAuditLog>(sp => sp.GetRequiredService<AppendOnlyAuditLog>());
 
-        builder.Services.AddSingleton(_ =>
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            return new AntigravityAgentAdapter(
+                sp.GetRequiredService<ProjectRegistry>(),
+                sp.GetRequiredService<PeerStreamBridge>(),
+                sp.GetRequiredService<PermissionRequestTracker>(),
+                executablePath: opts.AntigravityExecutable,
+                questionTracker: sp.GetRequiredService<QuestionRequestTracker>(),
+                activityStore: sp.GetRequiredService<SessionActivityStore>());
+        });
+
+        builder.Services.AddSingleton(sp => new GuidedDemoAgentAdapter(
+            sp.GetRequiredService<PeerStreamBridge>(),
+            sp.GetRequiredService<PermissionRequestTracker>(),
+            sp.GetRequiredService<QuestionRequestTracker>(),
+            sp.GetRequiredService<SessionActivityStore>()));
+
+        builder.Services.AddSingleton(sp =>
         {
             var registry = new AgentAdapterRegistry();
+            AntigravityAgentAdapter agy = sp.GetRequiredService<AntigravityAgentAdapter>();
+            registry.Register(agy);
+            registry.RegisterAlias("antigravity", agy);
             registry.Register(new LocalProcessAgentAdapter("claude-code", "Claude Code", "claude"));
             registry.Register(new LocalProcessAgentAdapter("codex", "OpenAI Codex CLI", "codex"));
             registry.Register(new LocalProcessAgentAdapter("opencode", "OpenCode", "opencode"));
+            registry.Register(sp.GetRequiredService<GuidedDemoAgentAdapter>());
             return registry;
         });
 
@@ -112,7 +142,11 @@ public sealed class Program
                 router,
                 sp.GetRequiredService<AgentAdapterRegistry>(),
                 sp.GetRequiredService<PermissionRequestTracker>(),
-                sp.GetRequiredService<PeerStreamBridge>());
+                sp.GetRequiredService<PeerStreamBridge>(),
+                sp.GetRequiredService<ProjectRegistry>(),
+                sp.GetRequiredService<IPairPolicyStore>(),
+                sp.GetRequiredService<QuestionRequestTracker>(),
+                sp.GetRequiredService<SessionActivityStore>());
             return router;
         });
 
@@ -178,11 +212,25 @@ public sealed class Program
             {
                 deviceId = id.DeviceId,
                 fingerprint = id.Fingerprint,
+                hostName = Environment.MachineName,
                 pairedCount = pairList.Count(p => !p.RevokedAt.HasValue),
                 listeningEndpoints = conn.AdvertisedEndpoints,
                 activeDeviceIds = conn.ActiveDeviceIds,
                 relayState = conn.RelayState.ToString(),
-                adapters = reg.ListAdapters().Select(a => new { a.AgentId, a.DisplayName }),
+                relayConfigured = !string.IsNullOrWhiteSpace(conn.ConfiguredRelayUrl),
+                mdnsActive = conn.IsMdnsAdvertising,
+                hasUsableLan = net?.HasUsableLan ?? false,
+                hasUsablePrivateNetwork = net?.HasUsablePrivateNetwork ?? false,
+                privateNetworks = net?.Interfaces
+                    .Where(i => i.Kind is NetworkAdapterKind.Tailscale or NetworkAdapterKind.WireGuard or NetworkAdapterKind.ZeroTier or NetworkAdapterKind.OtherVpn)
+                    .Select(i => new
+                    {
+                        kind = i.Kind.ToString(),
+                        interfaceName = i.InterfaceName,
+                        state = i.State.ToString(),
+                        note = i.StatusNote,
+                    }),
+                adapters = reg.ListCapabilities(),
                 auditSegments = audit.SegmentCount,
                 firewallHints = net?.Hints.Select(h => new { h.Code, h.Title, h.Message, h.SuggestedAction }),
                 boundFirewall = net?.BoundEndpoints.Select(b => new
@@ -194,6 +242,48 @@ public sealed class Program
                     firewallSummary = b.Firewall?.UserSummary,
                     optionA = b.Firewall?.OptionA?.AddCommandText,
                 }),
+            });
+        });
+
+        app.MapPost("/api/diagnostics/selftest", async (CompanionConnectivityService conn, CancellationToken ct) =>
+        {
+            IReadOnlyList<ReachabilitySelfTestResult> results = await conn.RunReachabilitySelfTestAsync(ct).ConfigureAwait(false);
+            return Results.Ok(results.Select(r => new
+            {
+                endpoint = EndpointParser.FormatShareableHostPort(r.Endpoint.Address, r.Endpoint.Port),
+                r.Reachable,
+                elapsedMs = Math.Round(r.Elapsed.TotalMilliseconds, 1),
+                r.Error,
+                firewallStatus = r.Firewall?.Status.ToString(),
+                firewallSummary = r.Firewall?.UserSummary,
+            }));
+        });
+
+        app.MapGet("/api/diagnostics/export", async (
+            DeviceIdentity id,
+            IPairStore pairs,
+            AgentAdapterRegistry reg,
+            CompanionConnectivityService conn,
+            CancellationToken ct) =>
+        {
+            IReadOnlyList<PairedDeviceRecord> pairList = await pairs.ListAsync(ct).ConfigureAwait(false);
+            NetworkDiagnosticsReport? net = conn.InspectNetwork();
+            return Results.Ok(new
+            {
+                generatedAtUtc = DateTimeOffset.UtcNow,
+                note = "Sanitized support diagnostics bundle. Contains no private keys, pairing secrets, or prompt contents.",
+                hostName = Environment.MachineName,
+                os = Environment.OSVersion.VersionString,
+                deviceFingerprint = id.Fingerprint,
+                pairedDeviceCount = pairList.Count(p => !p.RevokedAt.HasValue),
+                activeConnections = conn.ActiveDeviceIds.Count,
+                mdnsActive = conn.IsMdnsAdvertising,
+                relayConfigured = !string.IsNullOrWhiteSpace(conn.ConfiguredRelayUrl),
+                relayState = conn.RelayState.ToString(),
+                hasUsableLan = net?.HasUsableLan ?? false,
+                hasUsablePrivateNetwork = net?.HasUsablePrivateNetwork ?? false,
+                hints = net?.Hints.Select(h => new { h.Code, h.Title, h.Message }),
+                adapters = reg.ListCapabilities().Select(a => new { a.AgentId, a.DisplayName, a.IsAvailable, a.IntegrationType }),
             });
         });
 
@@ -255,16 +345,226 @@ public sealed class Program
             return Results.Ok(entries);
         });
 
-        app.MapGet("/api/sessions", async (AgentAdapterRegistry reg, CancellationToken ct) =>
+        app.MapGet("/api/sessions", async (
+            AgentAdapterRegistry reg,
+            SessionActivityStore activityStore,
+            QuestionRequestTracker questionTracker,
+            CancellationToken ct) =>
         {
-            List<AgentSessionInfo> all = [];
+            List<object> all = [];
             foreach (IAgentAdapter adapter in reg.ListAdapters())
             {
-                all.AddRange(await adapter.ListSessionsAsync(ct).ConfigureAwait(false));
+                foreach (AgentSessionInfo s in await adapter.ListSessionsAsync(ct).ConfigureAwait(false))
+                {
+                    (string? title, DateTimeOffset? lastAct, int count, string? lastSummary) = activityStore.GetSessionMeta(s.SessionId);
+                    int pendingQuestions = questionTracker.List(s.SessionId).Count(q => q.Status == "pending");
+                    int pendingPermissions = activityStore.ListPermissions(pendingOnly: true, s.SessionId).Count;
+                    string effectiveState = pendingQuestions > 0 || pendingPermissions > 0
+                        ? (s.State == "exited" ? "exited" : "waiting_for_input")
+                        : s.State;
+
+                    all.Add(new
+                    {
+                        s.SessionId,
+                        s.Agent,
+                        agentDisplayName = adapter.DisplayName,
+                        s.ProjectId,
+                        state = effectiveState,
+                        s.StartedAtUtc,
+                        title = title ?? $"{adapter.DisplayName} · {s.ProjectId}",
+                        lastActivityUtc = lastAct ?? s.StartedAtUtc,
+                        eventCount = count,
+                        lastSummary,
+                        pendingQuestionCount = pendingQuestions,
+                        pendingPermissionCount = pendingPermissions,
+                    });
+                }
             }
 
             return Results.Ok(all);
         });
+
+        app.MapPost("/api/sessions", async (
+            LocalSessionStartRequest req,
+            AgentAdapterRegistry reg,
+            SessionActivityStore activityStore,
+            CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Agent) || !reg.TryGetAdapter(req.Agent, out IAgentAdapter? adapter) || adapter is null)
+            {
+                return Results.BadRequest(new { error = "Unknown agent adapter." });
+            }
+
+            string projectId = string.IsNullOrWhiteSpace(req.ProjectId)
+                ? (adapter is GuidedDemoAgentAdapter ? "demo-workspace" : string.Empty)
+                : req.ProjectId.Trim();
+            if (string.IsNullOrWhiteSpace(projectId))
+            {
+                return Results.BadRequest(new { error = "Please select a registered project workspace first." });
+            }
+
+            try
+            {
+                AgentSessionInfo started = await adapter.StartSessionAsync(projectId, req.Options, ct).ConfigureAwait(false);
+                reg.TrackSession(started);
+                activityStore.UpsertSession(started.SessionId, started.Agent, started.ProjectId, started.State, started.StartedAtUtc, req.Title);
+                return Results.Ok(started);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        app.MapPatch("/api/sessions/{sessionId}", (string sessionId, SessionRenameRequest req, SessionActivityStore activityStore) =>
+            activityStore.RenameSession(sessionId, req.Title)
+                ? Results.Ok(new { sessionId, title = req.Title.Trim() })
+                : Results.NotFound());
+
+        app.MapPost("/api/sessions/{sessionId}/stop", async (
+            string sessionId,
+            AgentAdapterRegistry reg,
+            QuestionRequestTracker questionTracker,
+            CancellationToken ct) =>
+        {
+            IAgentAdapter? adapter = reg.ResolveAdapterForSession(sessionId);
+            if (adapter is null)
+            {
+                return Results.NotFound();
+            }
+
+            bool stopped = await adapter.StopSessionAsync(sessionId, ct).ConfigureAwait(false);
+            if (stopped)
+            {
+                questionTracker.CancelSessionQuestions(sessionId);
+            }
+
+            return stopped ? Results.Ok(new { sessionId, stopped = true }) : Results.NotFound();
+        });
+
+        app.MapPost("/api/sessions/{sessionId}/prompt", async (
+            string sessionId,
+            SessionPromptRequest req,
+            AgentAdapterRegistry reg,
+            SessionActivityStore activityStore,
+            CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Text))
+            {
+                return Results.BadRequest(new { error = "Message text cannot be empty." });
+            }
+
+            IAgentAdapter? adapter = reg.ResolveAdapterForSession(sessionId);
+            if (adapter is null)
+            {
+                return Results.NotFound();
+            }
+
+            bool sent = await adapter.SendPromptAsync(sessionId, req.Text, ct).ConfigureAwait(false);
+            if (sent && adapter is not GuidedDemoAgentAdapter)
+            {
+                activityStore.AppendEvent(sessionId, "message", "You", req.Text, status: "sent");
+            }
+
+            return sent ? Results.Ok(new { sessionId, sent = true }) : Results.BadRequest(new { error = "Session is no longer active." });
+        });
+
+        app.MapGet("/api/sessions/{sessionId}/activity", (string sessionId, long? afterSeq, SessionActivityStore activityStore) =>
+            Results.Ok(new
+            {
+                sessionId,
+                events = activityStore.GetEvents(sessionId, afterSeq ?? 0),
+                rawOutput = activityStore.GetRawOutput(sessionId),
+            }));
+
+        app.MapGet("/api/questions", (string? sessionId, QuestionRequestTracker questionTracker) =>
+            Results.Ok(questionTracker.List(sessionId)));
+
+        app.MapPost("/api/questions/{questionId}/answer", async (
+            string questionId,
+            LocalQuestionAnswerRequest req,
+            QuestionRequestTracker questionTracker,
+            AgentAdapterRegistry reg,
+            CancellationToken ct) =>
+        {
+            AgentQuestion? existing = questionTracker.Get(questionId);
+            if (existing is null)
+            {
+                return Results.NotFound(new { error = "Question not found." });
+            }
+
+            var payload = new QuestionAnswerPayload(
+                questionId,
+                existing.SessionId,
+                req.SubmissionId,
+                req.SelectedOptionIds ?? [],
+                req.OtherSelected,
+                req.CustomText);
+
+            QuestionResolutionResult res = questionTracker.TrySubmitAnswer(payload, "LOCAL_COMPANION");
+            if (res.Status != QuestionResolutionStatus.Accepted)
+            {
+                int code = res.Status is QuestionResolutionStatus.Expired or QuestionResolutionStatus.AlreadyResolved or QuestionResolutionStatus.DuplicateSubmission
+                    ? StatusCodes.Status409Conflict
+                    : StatusCodes.Status400BadRequest;
+                return Results.Json(new { status = res.Status.ToString(), error = res.ErrorMessage, question = res.Question }, statusCode: code);
+            }
+
+            IAgentAdapter? adapter = reg.ResolveAdapterForSession(existing.SessionId);
+            bool delivered = adapter is IInteractiveAgentAdapter interactive
+                ? await interactive.SubmitQuestionAnswerAsync(res.Question!, payload, res.FormattedAnswerText!, ct).ConfigureAwait(false)
+                : adapter is not null && await adapter.SendPromptAsync(existing.SessionId, $"[Answer to {res.Question!.TabLabel}] {res.FormattedAnswerText}", ct).ConfigureAwait(false);
+
+            return Results.Ok(new
+            {
+                status = "answered",
+                delivered,
+                question = res.Question,
+                formattedAnswer = res.FormattedAnswerText,
+            });
+        });
+
+        app.MapGet("/api/permissions", (string? sessionId, bool? all, SessionActivityStore activityStore) =>
+            Results.Ok(activityStore.ListPermissions(pendingOnly: all != true, sessionId)));
+
+        app.MapPost("/api/permissions/{requestId}/decision", async (
+            string requestId,
+            LocalPermissionDecisionRequest req,
+            PermissionRequestTracker permTracker,
+            SessionActivityStore activityStore,
+            AgentAdapterRegistry reg,
+            CancellationToken ct) =>
+        {
+            if (req.Decision is not ("allow" or "deny"))
+            {
+                return Results.BadRequest(new { error = "Decision must be 'allow' or 'deny'." });
+            }
+
+            string scope = string.IsNullOrWhiteSpace(req.Scope) ? "once" : req.Scope;
+            PendingPermissionInfo? info = activityStore.ListPermissions(pendingOnly: true)
+                .FirstOrDefault(p => string.Equals(p.RequestId, requestId, StringComparison.Ordinal));
+            if (info is null || !permTracker.TryResolveDecision(requestId, info.PeerDeviceId, req.Decision))
+            {
+                return Results.Conflict(new { error = "Permission request was already resolved or expired." });
+            }
+
+            activityStore.MarkPermissionResolved(requestId, req.Decision);
+            foreach (IAgentAdapter adapter in reg.ListAdapters())
+            {
+                if (await adapter.ApplyPermissionDecisionAsync(requestId, req.Decision, scope, ct).ConfigureAwait(false))
+                {
+                    break;
+                }
+            }
+
+            return Results.Ok(new { requestId, decision = req.Decision, scope });
+        });
+
+        app.MapGet("/api/notifications/preferences", async (NotificationPreferencesStore store, CancellationToken ct) =>
+            Results.Ok(await store.GetAsync(ct).ConfigureAwait(false)));
+
+        app.MapPut("/api/notifications/preferences", async (NotificationPreferences req, NotificationPreferencesStore store, CancellationToken ct) =>
+            Results.Ok(await store.SaveAsync(req, ct).ConfigureAwait(false)));
 
         app.MapGet("/api/projects", async (ProjectRegistry projects, CancellationToken ct) =>
             Results.Ok(await projects.ListAsync(ct).ConfigureAwait(false)));
@@ -355,4 +655,19 @@ public sealed class Program
 
     /// <summary>Request payload for registering a local PC project directory.</summary>
     public sealed record ProjectUpsertRequest(string WorkingDirectory, string? DisplayName = null);
+
+    /// <summary>Request payload for starting a local agent session from the PC dashboard.</summary>
+    public sealed record LocalSessionStartRequest(string Agent, string? ProjectId = null, string? Title = null, Dictionary<string, string>? Options = null);
+
+    /// <summary>Request payload for renaming a session.</summary>
+    public sealed record SessionRenameRequest(string Title);
+
+    /// <summary>Request payload for sending a prompt to an active session.</summary>
+    public sealed record SessionPromptRequest(string Text);
+
+    /// <summary>Request payload for submitting an answer to a pending agent question tab.</summary>
+    public sealed record LocalQuestionAnswerRequest(string[]? SelectedOptionIds, bool OtherSelected, string? CustomText, string? SubmissionId = null);
+
+    /// <summary>Request payload for approving or denying a pending permission request locally.</summary>
+    public sealed record LocalPermissionDecisionRequest(string Decision, string? Scope = "once");
 }
