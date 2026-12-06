@@ -582,6 +582,22 @@ public sealed class RelaySecurityAndIntegrationTests : IDisposable
         Assert.DoesNotContain(SecretMarker, Encoding.Latin1.GetString(dbBytes), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Relay_NoArbitraryForwarding()
+    {
+        await using RelayTestFactory factory = new(tempDir);
+        using HttpClient http = factory.CreateClient();
+
+        using var connectReq = new HttpRequestMessage(new HttpMethod("CONNECT"), "http://example.com:443/");
+        HttpResponseMessage connectResp = await http.SendAsync(connectReq);
+        Assert.True(
+            connectResp.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.MethodNotAllowed or System.Net.HttpStatusCode.BadRequest,
+            $"Unexpected status for CONNECT: {connectResp.StatusCode}");
+
+        HttpResponseMessage proxyResp = await http.GetAsync("/proxy?url=http://127.0.0.1/");
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, proxyResp.StatusCode);
+    }
+
     private static async Task<(DeviceIdentity Pc, DeviceIdentity Mob)> SeedGrantedPairAsync(RelayTestFactory factory, string tenantName)
     {
         RelayRegistry registry = factory.Services.GetRequiredService<RelayRegistry>();

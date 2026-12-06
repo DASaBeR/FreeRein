@@ -83,3 +83,19 @@ export {
   type PairingMessage3Payload,
   type PairingQrPayload,
 } from './pairing';
+export {
+  MobileNetworkController,
+  type MobileNetworkControllerOptions,
+  type NetworkAction,
+} from './network-controller';
+export {
+  DEFAULT_ACK_EVERY_MESSAGES,
+  DEFAULT_ACK_MAX_DELAY_MS,
+  DEFAULT_CREDIT_REPLENISH_THRESHOLD_BYTES,
+  DEFAULT_STREAM_WINDOW_BYTES,
+  ResumeCursorTracker,
+  StreamCreditGrantor,
+  type AckPayload,
+  type CreditPayload,
+  type ResumeRequestPayload,
+} from './reliability';

@@ -617,6 +617,39 @@ Two sections. 5A first, because the load tests should run against the final flow
 
 **Exit 5A:** the security test suite is implemented and passing. Then write the handoff note (see "How to run a section").
 
+**Status: done 2026-12-06.** All 226 .NET tests pass across 3 consecutive full runs (Protocol 59, Security 62, Transport 89, Relay 16; 0 warnings, 0 errors) and all 97 TypeScript tests + `tsc --noEmit` pass.
+
+#### As built (5A)
+
+- `FreeRein.Connectivity.Transport/SessionReliability.cs`:
+  - `ResumeRingBuffer`: bounded in-memory per-pair output ring (default 2 MiB / 5 min, zeroed on eviction & `Clear()`, never written to disk); replays messages after `lastSeqReceived`, reports `UpToDate` or `ResumeGap` (`error{RESUME_GAP}`) when size/age eviction occurred, and supports `TrimAcknowledged`.
+  - `OutboundAckTracker`: tracks unacked reliable commands (`agent.prompt`, `agent.start`, `permission.decision`) for retry after reconnect and clears on cumulative `ack{upTo}`.
+  - `InboundAckAndDedupeTracker`: receiver-side cumulative `ack` trigger (every 32 messages or 1 s) and bounded `seq` dedupe window across resumes so retried commands are idempotent.
+- `FreeRein.Connectivity.Transport/StreamFlowController.cs`:
+  - `StreamChunker.SplitUtf8`: UTF-8 rune & surrogate-pair safe chunking (default 16 KiB, ceiling 32 KiB).
+  - `StreamFlowController`: ADR-012 priority scheduler where interactive/control messages ALWAYS preempt bulk streams (`agent.stream`, `agent.response`, `session.read`); 256 KiB initial credits per stream with `GrantCredit` replenishment; bounded per-stream coalescing ring that drops oldest bytes and emits `HadGap`/`DroppedBytes` on overflow so memory never grows unbounded.
+- `mobile/packages/connectivity`:
+  - `src/network-controller.ts`: `MobileNetworkController` (ADR-013) subscribing to `NonVpnNetworkMonitor`, resetting backoff on network-available & app-resume, immediately dropping LAN on Wi-Fi→Cellular to re-race private-network/Relay, and arming 2 s liveness probes on app-resume or surviving-tunnel transitions.
+  - `src/reliability.ts`: `ResumeCursorTracker` (`resume{lastSeqReceived}`, `RESUME_GAP` refresh flag, cumulative `ack` every 32 messages or 1 s) and `StreamCreditGrantor` (64 KiB replenish threshold).
+  - `test/network-and-reliability.test.ts`: 6 new vitest tests.
+- Threat-model security test suite (`docs/security/connectivity-threat-model.md` §4):
+  - `tests/FreeRein.Connectivity.Transport.Tests/ReliabilityAndFlowControlTests.cs` (4 tests) and `ThreatModelSecurityTests.cs` (10 tests: `Sec_FakePcRejected`, `Sec_UnpairedInitiatorRejected`, `Sec_RelayCannotImpersonatePeer`, `Sec_ModifiedFrameClosesSession`, `Sec_ReplayedFrameRejected`, `Sec_ReplayedHandshakeFails`, `Sec_InjectedFrameRejected`, `Sec_DowngradeFails`, `Sec_NoSecretsInLogs`, `Sec_UnknownKindRejected`).
+  - `tests/FreeRein.Relay.Tests/RelaySecurityAndIntegrationTests.cs`: added `Relay_NoArbitraryForwarding` (verifies Relay rejects HTTP `CONNECT` / `/proxy`).
+
+#### Handoff note: 5A → 5B (Sonnet 5.5)
+
+*Read first:* section 5B below, `docs/security/connectivity-threat-model.md`, `src/FreeRein.Connectivity.Protocol/FrameCodec.cs`, `src/FreeRein.Connectivity.Protocol/InnerMessageCodec.cs`, and `src/FreeRein.Relay/Routing/AuthenticatedRelayRouter.cs`.
+
+*Run everything:*
+- `dotnet build FreeRein.sln` (0 warnings).
+- `dotnet test FreeRein.sln`: Protocol 59, Security 62, Transport 89, Relay 16 (226 total; 3× consecutive runs green).
+- TypeScript (`mobile/packages/connectivity`, PowerShell): `npm test` (97 tests) + `npm run typecheck` clean.
+
+*Threat-model audit note for 5B / 6A:*
+- Every TB1/TB2 network & Relay security test from `connectivity-threat-model.md` §4 plus TB3 `Sec_UnknownKindRejected` is now implemented and passing.
+- The remaining 4 TB3 tests (`Audit_RecordsRemoteActions`, `Sec_NoShellInjection`, `Perm_NeverAutoApproved`, `Policy_EnforcedPerPair`) belong to **Phase 6A** (pair policy, authorization, audit log) and **6B** (Agent Adapters).
+- **5B scope:** property-based/fuzz tests for frame & header parsers, log-redaction CI check, and Relay load tests (10 / 50 / 100 concurrent pairs with measured hardware & latency/CPU/memory recorded in this document).
+
 ### 5B · Sonnet 5.5: fuzzing, log redaction, load tests
 
 **Scope:**
@@ -628,6 +661,44 @@ Two sections. 5A first, because the load tests should run against the final flow
 **Load tests:** NBomber (or k6) against the Relay at 10 / 50 / 100 concurrent pairs. Measure CPU, memory, active connections, throughput, p50/p95/p99 latency, reconnect storms, and routing correctness (zero misrouted frames). **The results are measurements on stated hardware, not capacity guarantees.**
 
 **Exit Phase 5:** the security test suite in the [threat model](../security/connectivity-threat-model.md) is fully implemented and passing; load results are recorded in this document. Then write the handoff note (see "How to run a section").
+
+**Status: done 2026-12-06 (closes Phase 5).** All 234 .NET tests pass across 2 consecutive full runs (Protocol 62, Security 62, Transport 89, Relay 21; 0 warnings, 0 errors) and all 100 TypeScript tests + `tsc --noEmit` pass.
+
+#### As built (5B)
+
+- **Parser fuzz & property-based tests:**
+  - `tests/FreeRein.Connectivity.Protocol.Tests/ParserFuzzAndPropertyTests.cs`: deterministic seeded fuzz & property tests for `FrameCodec` (2,000 random byte sequences, adversarial/duplicate-key/deep-nested headers, bogus length prefixes, 1,000 valid random frame round-trips + `Src`-invariant AD + truncation checks) and `InnerMessageCodec` (1,500 random payloads, 128-level nesting depth cap, 200 valid round-trips).
+  - `mobile/packages/connectivity/test/fuzz.test.ts`: 1,000 random `decodeFrame`/`parseHeader` inputs, 300 valid frame round-trips, 500 random `decodeInner` inputs, and adversarial `parseManualEndpoint`/`parsePairingUri` strings.
+- **Log-redaction CI check:**
+  - `tests/FreeRein.Relay.Tests/LogRedactionCiTests.cs`: runs a full Relay lifecycle (tenant, 1-use invites, enrollment, rendezvous `Noise_XXpsk3` pairing, dual-signed `grant.create`, `Noise_KK` session with secret prompt marker) with `LogLevel.Trace` capture and asserts zero leakage of invite tokens, QR URI, PSK, or application plaintext in logs, `/metrics`, or `relay.db`.
+- **Relay load & reconnect-storm tests:**
+  - `tests/FreeRein.Relay.Tests/RelayLoadTests.cs`: concurrent authenticated pairs (10 / 50 / 100 pairs = 20 / 100 / 200 WebSocket connections, 10 × 1 KiB tagged frames per pair) verifying **0 misrouted frames**, plus a 50-device `1001 Going Away` → Relay restart reconnect storm.
+
+#### Measured Relay load results (2026-12-06)
+
+> **Measurements on stated hardware, not capacity guarantees.**
+> **Hardware & harness:** 12th Gen Intel Core i5-12400F (6C/12T), 31.8 GiB RAM, Windows 11 Pro, `.NET 10.0.9`, in-process `WebApplicationFactory<Program>` `TestServer` WebSockets with `AuthenticatedRelayRouter` + SQLite WAL (Debug build).
+
+| Scenario | Active Conns | Frames (1 KiB) | Misrouted | Elapsed (ms) | Throughput (fps) | p50 (ms) | p95 (ms) | p99 (ms) | CPU (ms) | Managed / Working Set (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 concurrent pairs | 20 | 100 | 0 | 17.0 | 5,888.4 | 0.42 | 5.95 | 6.07 | 15.6 | 1.7 / 90 |
+| 50 concurrent pairs | 100 | 500 | 0 | 8.3 | 60,540.0 | 0.26 | 4.50 | 4.53 | 93.8 | 19.0 / 119 |
+| 100 concurrent pairs | 200 | 1,000 | 0 | 34.0 | 29,438.8 | 1.83 | 10.65 | 10.76 | 125.0 | 10.1 / 118 |
+| Reconnect storm (50 devices) | 50 | — | 0 | 442.4 | — | — | — | — | — | — |
+
+#### Handoff note: 5B → 6A (Opus 5.5)
+
+*Read first:* Phase 6 section below, ADR-010 (authorization of remote operations), `docs/security/connectivity-threat-model.md` §4 (TB3), `src/FreeRein.Connectivity.Abstractions/Interfaces.cs` (`IMessageRouter`), and `src/FreeRein.Connectivity.Transport/MessageRouter.cs`.
+
+*Run everything:*
+- `dotnet build FreeRein.sln` (0 warnings).
+- `dotnet test FreeRein.sln`: Protocol 62, Security 62, Transport 89, Relay 21 (234 total; 2× consecutive runs green).
+- TypeScript (`mobile/packages/connectivity`, PowerShell): `npm test` (100 tests) + `npm run typecheck` clean.
+
+*Phase 6A focus:*
+- Implement per-pair policy (`allowedProjects`, `mayStartAgents`, `mayApprovePermissions`, typed allowlist) and enforce it in `IMessageRouter` (ADR-010), guaranteeing agent permission prompts are never auto-approved.
+- Implement the local append-only metadata-only audit log on the PC with user-configurable retention (default ~90 days / 50 MiB, decision of 2026-12-06).
+- Close out the remaining TB3 threat-model tests (`Audit_RecordsRemoteActions`, `Perm_NeverAutoApproved`, `Policy_EnforcedPerPair`, and `Sec_NoShellInjection` for argument-list validation) and review against the Definition of Done.
 
 ## Phase 6: Product integration
 
@@ -742,3 +813,5 @@ All 9 product-owner questions are now decided.
 | 2026-12-06 | 3B | `git init`; 3A diagnostics/endpoint review; `EndpointParser` query-string rejection parity; `WebSocketTransportConnection` + `KestrelWebSocketListener` pre-auth 2 KiB frame cap (`PreHandshakeMaxFrameBytes`, upgraded on `CompleteHandshake`); default `PreHandshakeRateBurst` = 2; `PortForwardingExposure` warning UX & strict listener factory; TS `portForwardingWarning` | `dotnet build FreeRein.sln` (0 warnings); `dotnet test FreeRein.sln` x5 (Protocol 59, Security 62, Transport 75); `vitest` (91) and `tsc --noEmit` from PowerShell | pass: all green, 5 of 5 .NET runs, 0 warnings. Phase 3 complete |
 | 2026-12-06 | 4A | `IRelayClient` in Abstractions; `FreeRein.Relay` skeleton (Kestrel WS `/ws`, `System.Threading.RateLimiting`, SQLite `RelayRegistry`, `RelayAdminCli`, `/healthz` + Prometheus `/metrics` on loopback admin bind, graceful `1001 Going Away` shutdown, `PlaceholderRelayRouter`); `deploy/relay/` (`Dockerfile`, `docker-compose.yml`, `Caddyfile`, `.env.example`, `README.md`); `FreeRein.Relay.Tests` (`WebApplicationFactory` harness) | `dotnet build FreeRein.sln` (0 warnings); `dotnet test FreeRein.sln` x3 (Protocol 59, Security 62, Transport 75, Relay 4); `dotnet list FreeRein.sln package --vulnerable --include-transitive` | pass: all green, 3 of 3 full .NET runs, 0 warnings, 0 vulnerabilities. Docker build & clean Linux VM deploy check deferred to Phase 4 exit after 4B |
 | 2026-12-06 | 4B | `RelayAuthProtocol` (Ed25519 challenge/rendezvous/revoke); `AuthenticatedRelayRouter` (replaces & removes `PlaceholderRelayRouter`, 2 KiB pre-auth cap, atomic one-time invite enroll, dual-signed `grant.create`, tenant isolation, single-use rendezvous, per-device rate limits, Relay-enforced `src`, `SUPERSEDED`, `1001 Going Away`); `RelayRegistry` SQLite `busy_timeout` + atomic enroll/grant queries; `RelayClient` + `RelayTransportConnection`; Mode C `dst` support in `NoiseSecureChannel` & `PairingClient`; `RelaySecurityAndIntegrationTests` (11 new integration & adversarial security tests) | `dotnet build FreeRein.sln` (0 warnings); `dotnet test tests\FreeRein.Relay.Tests\FreeRein.Relay.Tests.csproj` x5 (15/15); `dotnet test FreeRein.sln --no-build` (Protocol 59, Security 62, Transport 75, Relay 15 = 211); `dotnet list FreeRein.sln package --vulnerable --include-transitive` | pass: all 211 .NET tests green, 5 of 5 Relay runs green, 0 warnings, 0 vulnerabilities. Clean Linux VM `docker compose up -d` check remains unverified locally |
+| 2026-12-06 | 5A | `.agents/` added to `.gitignore`; `SessionReliability.cs` (`ResumeRingBuffer` 2 MiB / 5 min with gap detection, `OutboundAckTracker`, `InboundAckAndDedupeTracker`); `StreamFlowController.cs` (UTF-8 `StreamChunker`, interactive-over-bulk priority scheduler, 256 KiB per-stream credits, bounded coalescing ring with gap markers); TS `MobileNetworkController` (ADR-013 Wi-Fi/Cellular switches, 2 s app-resume liveness probes, backoff reset) & `reliability.ts` (`ResumeCursorTracker`, `StreamCreditGrantor`); full TB1/TB2 threat-model security test suite (`ThreatModelSecurityTests.cs` + `Relay_NoArbitraryForwarding`) | `dotnet build FreeRein.sln` (0 warnings); `dotnet test FreeRein.sln --no-build` x3 (Protocol 59, Security 62, Transport 89, Relay 16 = 226); `cd mobile\packages\connectivity; npm test; npm run typecheck` (97 tests) | pass: all 226 .NET tests green (3 of 3 full runs) and 97 TS tests + typecheck green, 0 warnings. Remaining 4 TB3 policy/audit/adapter tests tracked for Phase 6A/6B |
+| 2026-12-06 | 5B | Deterministic parser fuzz & property tests (`ParserFuzzAndPropertyTests.cs` + TS `fuzz.test.ts`); `LogRedactionCiTests.cs` (`LogLevel.Trace` full-lifecycle secret-leak CI gate); `RelayLoadTests.cs` (10 / 50 / 100 concurrent pairs + 50-device reconnect storm, 0 misrouted frames, measured latency/throughput/CPU/memory recorded in roadmap) | `dotnet build FreeRein.sln` (0 warnings); `dotnet test FreeRein.sln --no-build` x2 (Protocol 62, Security 62, Transport 89, Relay 21 = 234); `cd mobile\packages\connectivity; npm test; npm run typecheck` (100 tests) | pass: all 234 .NET tests green (2 of 2 full runs) and 100 TS tests + typecheck green, 0 warnings. Closes Phase 5 |

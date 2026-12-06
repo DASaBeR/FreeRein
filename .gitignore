@@ -27,3 +27,6 @@ data/
 *.log
 .env
 .env.*
+
+# Local agent skills/config
+.agents/
