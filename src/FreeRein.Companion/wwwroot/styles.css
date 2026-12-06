@@ -802,6 +802,12 @@ th, td { text-align: start; padding: 10px 10px; border-bottom: 1px solid var(--b
 th { color: var(--text-secondary); font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
 
 /* Pairing QR & SAS */
+.qr-stage svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+}
 .qr-stage {
   display: inline-flex;
   flex-direction: column;

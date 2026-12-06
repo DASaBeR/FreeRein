@@ -244,23 +244,31 @@
     for (let i = 0; i < 10; i++) fmtRem = (fmtRem << 1) ^ ((fmtRem >>> 9) * 0x537);
     const fmtBits = ((fmtData << 10) | fmtRem) ^ 0x5412;
 
-    for (let i = 0; i <= 5; i++) setFunc(8, i, ((fmtBits >>> i) & 1) === 1);
-    setFunc(8, 7, ((fmtBits >>> 6) & 1) === 1);
-    setFunc(8, 8, ((fmtBits >>> 7) & 1) === 1);
-    setFunc(7, 8, ((fmtBits >>> 8) & 1) === 1);
-    for (let i = 9; i < 15; i++) setFunc(14 - i, 8, ((fmtBits >>> i) & 1) === 1);
-
-    for (let i = 0; i < 8; i++) setFunc(size - 1 - i, 8, ((fmtBits >>> i) & 1) === 1);
-    for (let i = 8; i < 15; i++) setFunc(8, size - 15 + i, ((fmtBits >>> i) & 1) === 1);
-    setFunc(size - 8, 8, true);
+    // setFunc(row, col). Placement per ISO/IEC 18004 section 7.9 (bit 0 = least significant bit of fmtBits).
+    const fmtBit = (i) => ((fmtBits >>> i) & 1) === 1;
+    // Copy 1, around the top-left finder: bits 0-5 down column 8, then 6,7,8 at the corner, then 9-14 along row 8.
+    for (let i = 0; i <= 5; i++) setFunc(i, 8, fmtBit(i));
+    setFunc(7, 8, fmtBit(6));
+    setFunc(8, 8, fmtBit(7));
+    setFunc(8, 7, fmtBit(8));
+    for (let i = 9; i < 15; i++) setFunc(8, 14 - i, fmtBit(i));
+    // Copy 2: bits 0-7 along row 8 from the right edge, bits 8-14 down column 8 from the bottom.
+    for (let i = 0; i < 8; i++) setFunc(8, size - 1 - i, fmtBit(i));
+    for (let i = 8; i < 15; i++) setFunc(size - 15 + i, 8, fmtBit(i));
+    setFunc(size - 8, 8, true); // always-dark module
 
     return modules;
   }
 
-  function renderQrSvg(text, quietZone = 4) {
+  /**
+   * Renders the QR as SVG. The pairing payload is dense (QR version ~10, 57x57 modules), so it is drawn large and at a
+   * whole number of screen pixels per module: fractional scaling blurs module edges and makes phone cameras fail.
+   */
+  function renderQrSvg(text, quietZone = 4, targetPx = 440) {
     const matrix = encodeQrMatrix(text);
     const n = matrix.length;
     const dim = n + quietZone * 2;
+    const px = Math.max(4, Math.floor(targetPx / dim)) * dim;
     let paths = '';
     for (let r = 0; r < n; r++) {
       for (let c = 0; c < n; c++) {
@@ -269,7 +277,7 @@
         }
       }
     }
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim} ${dim}" width="240" height="240" shape-rendering="crispEdges"><rect width="${dim}" height="${dim}" fill="#ffffff"/><path d="${paths}" fill="#0f172a"/></svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim} ${dim}" width="${px}" height="${px}" shape-rendering="crispEdges"><rect width="${dim}" height="${dim}" fill="#ffffff"/><path d="${paths}" fill="#000000"/></svg>`;
   }
 
   global.FreeReinQr = { renderQrSvg };

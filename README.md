@@ -85,7 +85,7 @@ Every layer is verified across automated unit/integration/fuzz/load tests and li
 | Component | Status | Verified Coverage |
 |---|---|---|
 | **`.NET 10` Solution (`FreeRein.sln`)** | Passing | **253 / 253** tests across Protocol (62), Security (62), Transport (94), Relay (21), and Companion (14); **0 warnings**, **0 vulnerable packages** |
-| **TypeScript Core (`@freerein/connectivity`)** | Passing | **106 / 106** Vitest tests (`Noise` cross-language vectors, fuzzing, Relay auth, UI state, network switching); **0 audit vulnerabilities** |
+| **TypeScript Core (`@freerein/connectivity`)** | Passing | **117 / 117** Vitest tests (`Noise` cross-language vectors, fuzzing, Relay auth, UI state, network switching); **0 audit vulnerabilities** |
 | **Live Phone ↔ PC E2E** | Verified | Tested on **Xiaomi Redmi 9T** (Android 12 / API 31) ↔ Windows 11 PC Companion: Keystore persistence, live QR `Noise_XXpsk3` pairing (matching SAS), `Noise_KK` reconnect, **7 ms** encrypted `ping/pong`, and live PC-side revoke ([report](docs/implementation/mobile-e2e-results.md)) |
 | **Self-Hosted Relay Container** | CI Verified | Non-root chiseled .NET 10 Docker image validated in `.github/workflows/ci.yml` (`--read-only`, `--cap-drop ALL`, `512m` limit, healthcheck, Admin CLI) |
 

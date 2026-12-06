@@ -1004,7 +1004,7 @@
       <div><span class="pill jade">Expires in ${mins}:${secs}</span></div>
       <div class="muted" style="text-align:center;">${state.pairingSession.pendingApprovals
         ? 'A phone just scanned this code. Compare the 6-digit number below and approve it.'
-        : 'Open FreeRein on your phone and scan this code. One code = one phone; click <strong>New QR</strong> for the next phone.'}</div>
+        : 'Open FreeRein on your phone and scan this code. Hold the phone about 20–30 cm away and keep this page at 100% zoom or larger. One code = one phone; click <strong>New QR</strong> for the next phone.'}</div>
     </div>`;
   }
 

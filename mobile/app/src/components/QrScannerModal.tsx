@@ -1,7 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Modal, PermissionsAndroid, Platform, StyleSheet, Text, TouchableOpacity, View} from 'react-native';
 import {Camera, CameraType} from 'react-native-camera-kit';
-import {FREEREIN_COLORS as C, FREEREIN_RADIUS as R} from '@freerein/connectivity';
+import {FREEREIN_RADIUS as R} from '@freerein/connectivity';
 
 const PAIR_PREFIX = 'freerein://pair?';
 
@@ -77,13 +77,19 @@ export function QrScannerModal({visible, onClose, onScanned}: QrScannerModalProp
             style={StyleSheet.absoluteFill}
             cameraType={CameraType.Back}
             scanBarcode
-            showFrame
-            frameColor={C.jade}
-            laserColor={C.jade}
-            scanThrottleDelay={500}
+            // No native scan frame: it only accepts codes fully inside a small 300x150 box, which a dense pairing
+            // QR can never fit. Scan the whole camera image and show our own aiming guide instead.
+            showFrame={false}
+            scanThrottleDelay={300}
             onReadCode={onReadCode}
             onError={() => setHint('The camera could not start. Close this screen and try again, or paste the pairing link instead.')}
           />
+        ) : null}
+
+        {permission === 'granted' ? (
+          <View style={styles.guideWrap} pointerEvents="none">
+            <View style={styles.guide} />
+          </View>
         ) : null}
 
         <View style={styles.topBar} pointerEvents="box-none">
@@ -93,7 +99,7 @@ export function QrScannerModal({visible, onClose, onScanned}: QrScannerModalProp
               ? 'Camera permission was denied. Allow it in Android Settings, or paste the one-time link instead.'
               : permission === 'asking'
                 ? 'Waiting for camera permission…'
-                : 'Point the camera at the QR code shown in the FreeRein Companion on your computer.'}
+                : 'Hold the phone 20–30 cm from your computer screen so the whole QR code is in view and sharp. Make the QR bigger on the PC if needed.'}
           </Text>
           {hint ? <Text style={styles.hint}>{hint}</Text> : null}
         </View>
@@ -122,6 +128,14 @@ const styles = StyleSheet.create({
   title: {color: '#fff', fontSize: 18, fontWeight: '700'},
   sub: {color: '#E8E8E8', fontSize: 14, lineHeight: 20},
   hint: {color: '#FFD28A', fontSize: 14, lineHeight: 20},
+  guideWrap: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center'},
+  guide: {
+    width: '78%',
+    aspectRatio: 1,
+    borderRadius: R.lg,
+    borderWidth: 3,
+    borderColor: 'rgba(255,255,255,0.85)',
+  },
   closeBtn: {
     position: 'absolute',
     bottom: 36,
