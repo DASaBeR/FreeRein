@@ -1,0 +1,6 @@
+D:\Programming\ASP.Net_Core\FreeRein\mobile\app\node_modules\react-native-nitro-modules\android\build\generated\source\codegen\jni\CMakeLists.txt
+D:\Programming\ASP.Net_Core\FreeRein\mobile\app\node_modules\react-native-quick-base64\android\CMakeLists.txt
+D:\Programming\ASP.Net_Core\FreeRein\mobile\app\node_modules\react-native-quick-base64\android\generated\jni\CMakeLists.txt
+D:\Programming\ASP.Net_Core\FreeRein\mobile\app\node_modules\react-native-quick-crypto\android\build\generated\source\codegen\jni\CMakeLists.txt
+D:\Programming\ASP.Net_Core\FreeRein\mobile\app\node_modules\react-native-safe-area-context\android\src\main\jni\CMakeLists.txt
+D:\Programming\ASP.Net_Core\FreeRein\mobile\app\node_modules\react-native\ReactAndroid\cmake-utils\default-app-setup\CMakeLists.txt

@@ -109,6 +109,15 @@ Replaces the throwaway `spike/mobile` shell with the production React Native (Ty
 - TypeScript unit & interop tests: TS `RelayClient` + `SecureChannelClient` tested against live `.NET` `FreeRein.Relay` and `FreeRein.Companion` (cross-language Mode A & Mode C E2E!).
 - Release APK builds cleanly on Windows (`.\build-android.ps1`) with `0` TypeScript errors and `npm audit` clean.
 
+**Status (8A): done 2026-12-06.** `mobile/packages/connectivity` passes `106/106` Vitest tests + `tsc --noEmit` clean; `mobile/app` passes `tsc --noEmit` clean, `npm audit` (`0` vulnerabilities), and `.\build-android.ps1` built `mobile/app/android/app/build/outputs/apk/release/app-release.apk` (`36.4 MB`, `arm64-v8a`, API 29+).
+- **As built (8A):**
+  - `mobile/packages/connectivity/src/relay-client.ts`: TypeScript `RelayAuthClient` (Mode C Ed25519 challenge-response matching `.NET` `RelayAuthProtocol`, one-time invite enroll, dual-signed grant create/revoke, presence, `1001 Going Away`), `generateMobileIdentity` / `restoreMobileIdentity`, and runtime WebSocket wrappers.
+  - `mobile/packages/connectivity/src/secure-channel.ts`: `SecureChannelClient` (`Noise_XXpsk3` & `Noise_KK`, `hello`/`hello.ack`, AD binding, rekey) and `pairMobileWithQr` (SAS + mutual Ed25519 `pair.confirm`).
+  - `mobile/packages/connectivity/test/relay-and-channel.test.ts`: 3 new Vitest tests (`106` total).
+  - `mobile/app/`: production React Native `0.88.1` Android app (`com.freerein.mobile`, `minSdkVersion 29`, `android:allowBackup="false"`, `D:/.frcxx/qc-app` CMake staging, Metro + `tsconfig.json` direct `@freerein/connectivity` resolution with zero code duplication).
+  - Production Kotlin native modules: `FreeReinNetModule.kt` (non-VPN `ConnectivityManager` callback, platform `NsdManager`, mandatory SPKI TLS pinning), `FreeReinKeystoreModule.kt` (`AndroidKeyStore` AES-256-GCM wrapping for identity seed & encrypted JSON), and `FreeReinBiometricModule.kt` (AndroidX `BiometricPrompt`).
+  - `mobile/app/src/nativeCrypto.ts` (`react-native-quick-crypto` native OpenSSL `NoiseCrypto`), `mobile/app/src/nativeBridges.ts`, `mobile/app/App.tsx`, and `mobile/app/build-android.ps1`.
+
 ### 8B · Production Mobile UI screens & on-device verification
 
 **Scope:**
@@ -125,6 +134,13 @@ Replaces the throwaway `spike/mobile` shell with the production React Native (Ty
 **Tests & exit criteria (8B):**
 - All UI screen logic unit-tested in Vitest.
 - Real-device walkthrough recorded in a new `docs/implementation/mobile-e2e-results.md` report with measured reconnect times, screenshots/logcat summaries, and any observed Android quirks.
+
+**Status (8B): done 2026-12-06 (closes Step 2 · Phase 8).** Real end-to-end pairing (`Noise_XXpsk3` + matching 6-digit SAS `002827` + mutual Ed25519 `pair.confirm`), `Noise_KK` reconnect, encrypted `ping`/`pong` (**7 ms RTT**), Android Keystore persistence, and live PC revoke verified on Xiaomi Redmi 9T (`f878f4560221`, Android 12 API 31) against live `.NET 10` `FreeRein.Companion`. See [mobile-e2e-results.md](mobile-e2e-results.md).
+- **As built (8B):**
+  - `mobile/app/src/sessionController.ts`: `MobileSessionController` wiring Android Keystore paired-PC persistence, `pairMobileWithQr`, `SecureChannelClient` (`Noise_KK`), `RelayAuthClient`, `MobileNetworkController`, `ResumeCursorTracker` + `StreamCreditGrantor`, `BiometricGuard`, and live Agent Console / Permission Approval flows.
+  - `mobile/app/App.tsx` & `AndroidManifest.xml`: 4-tab production UI (`Connect`, `Pair`, `Agents`, `Settings`), live SAS Confirmation Modal, live Agent Permission Approval Modal (never auto-approved), and `freerein://pair` Android deep-link Intent support.
+  - Fixed real-device `parsePairingUri` seconds-vs-ms bug in `mobile/packages/connectivity/src/secure-channel.ts` and `sessionController.ts`.
+  - Recorded on-device results in `docs/implementation/mobile-e2e-results.md`.
 
 ---
 
@@ -173,8 +189,8 @@ Closes the final two unchecked items in the [Definition of Done](connectivity-ro
 |---|---|---|---|
 | **7A** | Phase 6B | Persistent Windows PC Companion + live QR/SAS UI | **Done (2026-12-06)** |
 | **7B** | 7A | Real child-process Agent Adapters + streaming + permission forwarding | **Done (2026-12-06)** |
-| **8A** | 7A | Production Android app shell + native crypto/Keystore + TS Relay client | Planned |
-| **8B** | 7B, 8A | Production Mobile UI screens + Redmi 9T end-to-end verification | Planned |
+| **8A** | 7A | Production Android app shell + native crypto/Keystore + TS Relay client | **Done (2026-12-06)** |
+| **8B** | 7B, 8A | Production Mobile UI screens + Redmi 9T end-to-end verification | **Done (2026-12-06)** |
 | **9A** | 7A, 8B | Clean Linux VM Relay deploy + full manual network matrix | Planned |
 | **9B** | 7B, 8A, 9A | GitHub Actions CI + release digest publishing + docs promotion | Planned |
 

@@ -108,3 +108,24 @@ export {
   type RelayTlsPinConfig,
   type RelayTlsPinResult,
 } from './ui-models';
+export {
+  RelayAuthClient,
+  buildRelayAuthSigningInput,
+  buildRelayRevokeSigningInput,
+  createRuntimeWebSocketFactory,
+  generateMobileIdentity,
+  restoreMobileIdentity,
+  wrapDirectSocket,
+  type BinarySocket,
+  type BinarySocketFactory,
+  type FrameTransport,
+  type MobileDeviceIdentity,
+  type RelayClientStatus,
+  type RelayPresenceUpdate,
+} from './relay-client';
+export {
+  SecureChannelClient,
+  pairMobileWithQr,
+  type MobilePairingResult,
+  type SecureChannelClientOptions,
+} from './secure-channel';

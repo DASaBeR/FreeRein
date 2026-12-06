@@ -1,0 +1,80 @@
+{
+  "buildFiles": [
+    "D:\\Programming\\ASP.Net_Core\\FreeRein\\mobile\\app\\node_modules\\react-native-nitro-modules\\android\\build\\generated\\source\\codegen\\jni\\CMakeLists.txt",
+    "D:\\Programming\\ASP.Net_Core\\FreeRein\\mobile\\app\\node_modules\\react-native-quick-base64\\android\\CMakeLists.txt",
+    "D:\\Programming\\ASP.Net_Core\\FreeRein\\mobile\\app\\node_modules\\react-native-quick-base64\\android\\generated\\jni\\CMakeLists.txt",
+    "D:\\Programming\\ASP.Net_Core\\FreeRein\\mobile\\app\\node_modules\\react-native-quick-crypto\\android\\build\\generated\\source\\codegen\\jni\\CMakeLists.txt",
+    "D:\\Programming\\ASP.Net_Core\\FreeRein\\mobile\\app\\node_modules\\react-native-safe-area-context\\android\\src\\main\\jni\\CMakeLists.txt",
+    "D:\\Programming\\ASP.Net_Core\\FreeRein\\mobile\\app\\node_modules\\react-native\\ReactAndroid\\cmake-utils\\default-app-setup\\CMakeLists.txt"
+  ],
+  "cleanCommandsComponents": [
+    [
+      "D:\\Programming\\Android\\Sdk\\cmake\\3.22.1\\bin\\ninja.exe",
+      "-C",
+      "D:\\Programming\\ASP.Net_Core\\FreeRein\\mobile\\app\\android\\app\\.cxx\\RelWithDebInfo\\1e485n5k\\arm64-v8a",
+      "clean"
+    ]
+  ],
+  "buildTargetsCommandComponents": [
+    "D:\\Programming\\Android\\Sdk\\cmake\\3.22.1\\bin\\ninja.exe",
+    "-C",
+    "D:\\Programming\\ASP.Net_Core\\FreeRein\\mobile\\app\\android\\app\\.cxx\\RelWithDebInfo\\1e485n5k\\arm64-v8a",
+    "{LIST_OF_TARGETS_TO_BUILD}"
+  ],
+  "libraries": {
+    "appmodules::@6890427a1f51a3e7e1df": {
+      "toolchain": "toolchain",
+      "abi": "arm64-v8a",
+      "artifactName": "appmodules",
+      "output": "D:\\Programming\\ASP.Net_Core\\FreeRein\\mobile\\app\\android\\app\\build\\intermediates\\cxx\\RelWithDebInfo\\1e485n5k\\obj\\arm64-v8a\\libappmodules.so",
+      "runtimeFiles": [
+        "D:\\Programming\\ASP.Net_Core\\FreeRein\\mobile\\app\\android\\app\\build\\intermediates\\cxx\\RelWithDebInfo\\1e485n5k\\obj\\arm64-v8a\\libreact_codegen_safeareacontext.so",
+        "C:\\Users\\arka\\.gradle\\caches\\9.4.1\\transforms\\d9cd681e73f552020dc6884beb2fdec5\\transformed\\fbjni-0.7.0\\prefab\\modules\\fbjni\\libs\\android.arm64-v8a\\libfbjni.so",
+        "C:\\Users\\arka\\.gradle\\caches\\9.4.1\\transforms\\7e0f1a573794f8bc9f29ec7be0990376\\transformed\\react-android-0.88.1-release\\prefab\\modules\\jsi\\libs\\android.arm64-v8a\\libjsi.so",
+        "C:\\Users\\arka\\.gradle\\caches\\9.4.1\\transforms\\7e0f1a573794f8bc9f29ec7be0990376\\transformed\\react-android-0.88.1-release\\prefab\\modules\\reactnative\\libs\\android.arm64-v8a\\libreactnative.so"
+      ]
+    },
+    "react-native-quick-base64::@e7fbd610d6131b198d81": {
+      "toolchain": "toolchain",
+      "abi": "arm64-v8a",
+      "artifactName": "react-native-quick-base64",
+      "output": "D:\\Programming\\ASP.Net_Core\\FreeRein\\mobile\\app\\android\\app\\.cxx\\RelWithDebInfo\\1e485n5k\\arm64-v8a\\QuickBase64Spec_cxxmodule_autolinked_build\\libreact-native-quick-base64.a"
+    },
+    "react_codegen_NitroModulesSpec::@472a82f9c57d3d3b8644": {
+      "toolchain": "toolchain",
+      "abi": "arm64-v8a",
+      "artifactName": "react_codegen_NitroModulesSpec"
+    },
+    "react_codegen_QuickBase64Spec::@c10d6c8dd21476b871bf": {
+      "toolchain": "toolchain",
+      "abi": "arm64-v8a",
+      "artifactName": "react_codegen_QuickBase64Spec"
+    },
+    "react_codegen_QuickCrypto::@879f60a130e8dc86e983": {
+      "toolchain": "toolchain",
+      "abi": "arm64-v8a",
+      "artifactName": "react_codegen_QuickCrypto"
+    },
+    "react_codegen_safeareacontext::@7984cd80db47aa7b952a": {
+      "toolchain": "toolchain",
+      "abi": "arm64-v8a",
+      "artifactName": "react_codegen_safeareacontext",
+      "output": "D:\\Programming\\ASP.Net_Core\\FreeRein\\mobile\\app\\android\\app\\build\\intermediates\\cxx\\RelWithDebInfo\\1e485n5k\\obj\\arm64-v8a\\libreact_codegen_safeareacontext.so",
+      "runtimeFiles": [
+        "C:\\Users\\arka\\.gradle\\caches\\9.4.1\\transforms\\d9cd681e73f552020dc6884beb2fdec5\\transformed\\fbjni-0.7.0\\prefab\\modules\\fbjni\\libs\\android.arm64-v8a\\libfbjni.so",
+        "C:\\Users\\arka\\.gradle\\caches\\9.4.1\\transforms\\7e0f1a573794f8bc9f29ec7be0990376\\transformed\\react-android-0.88.1-release\\prefab\\modules\\jsi\\libs\\android.arm64-v8a\\libjsi.so",
+        "C:\\Users\\arka\\.gradle\\caches\\9.4.1\\transforms\\7e0f1a573794f8bc9f29ec7be0990376\\transformed\\react-android-0.88.1-release\\prefab\\modules\\reactnative\\libs\\android.arm64-v8a\\libreactnative.so"
+      ]
+    }
+  },
+  "toolchains": {
+    "toolchain": {
+      "cCompilerExecutable": "D:\\Programming\\Android\\Sdk\\ndk\\27.1.12297006\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\clang.exe",
+      "cppCompilerExecutable": "D:\\Programming\\Android\\Sdk\\ndk\\27.1.12297006\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\clang++.exe"
+    }
+  },
+  "cFileExtensions": [],
+  "cppFileExtensions": [
+    "cpp"
+  ]
+}

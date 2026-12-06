@@ -1,0 +1,10 @@
+{
+  "enabled": true,
+  "prefabPath": "C:\\Users\\arka\\.gradle\\caches\\modules-2\\files-2.1\\com.google.prefab\\cli\\2.1.0\\aa32fec809c44fa531f01dcfb739b5b3304d3050\\cli-2.1.0-all.jar",
+  "packages": [
+    "D:\\Programming\\ASP.Net_Core\\FreeRein\\mobile\\app\\node_modules\\react-native-nitro-modules\\android\\build\\intermediates\\prefab_package\\release\\prefab",
+    "C:\\Users\\arka\\.gradle\\caches\\9.4.1\\transforms\\7e0f1a573794f8bc9f29ec7be0990376\\transformed\\react-android-0.88.1-release\\prefab",
+    "C:\\Users\\arka\\.gradle\\caches\\9.4.1\\transforms\\cfd1bd50f2ad57d3f01496bd1cd3bc2a\\transformed\\hermes-android-260318099.0.5-release\\prefab",
+    "C:\\Users\\arka\\.gradle\\caches\\9.4.1\\transforms\\d9cd681e73f552020dc6884beb2fdec5\\transformed\\fbjni-0.7.0\\prefab"
+  ]
+}

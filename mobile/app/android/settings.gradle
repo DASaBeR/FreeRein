@@ -1,0 +1,16 @@
+pluginManagement { includeBuild("../node_modules/@react-native/gradle-plugin") }
+plugins { id("com.facebook.react.settings") }
+extensions.configure(com.facebook.react.ReactSettingsExtension){ ex -> ex.autolinkLibrariesFromCommand() }
+rootProject.name = 'com.freerein.mobile'
+include ':app'
+includeBuild('../node_modules/@react-native/gradle-plugin')
+
+// Windows 260-char path-length workaround (Phase 1A finding): move react-native-quick-crypto CMake staging to a short path.
+gradle.beforeProject { p ->
+    if (p.name == 'react-native-quick-crypto') {
+        p.pluginManager.withPlugin('com.android.library') {
+            p.android.externalNativeBuild.cmake.buildStagingDirectory = new File('D:/.frcxx/qc-app')
+        }
+    }
+}
+

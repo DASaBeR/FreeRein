@@ -26,6 +26,7 @@ As a result:
 | 8 | [implementation/product-delivery-plan.md](implementation/product-delivery-plan.md) | Phases 7–9: 3-step delivery plan for the live Windows PC Companion, production Android Mobile app, and Linux VM Relay verification / network matrix / CI |
 | 9 | [implementation/connectivity-spike-results.md](implementation/connectivity-spike-results.md) | Phase 0.5 connectivity spike: what was measured on a real phone and real networks |
 | 10 | [implementation/native-crypto-gate-results.md](implementation/native-crypto-gate-results.md) | Phase 1A native crypto module measurements and the recommended module |
+| 11 | [implementation/mobile-e2e-results.md](implementation/mobile-e2e-results.md) | Phase 8B live Redmi 9T ↔ `.NET 10` PC Companion end-to-end verification results |
 
 ## Status legend
 
