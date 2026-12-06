@@ -714,6 +714,33 @@ Two sections. The policy comes first because everything the UI shows depends on 
 
 **Exit 6A:** policy and audit tests pass. Then write the handoff note (see "How to run a section").
 
+**Status: done 2026-12-06.** All 239 .NET tests pass across 2 consecutive full runs (Protocol 62, Security 62, Transport 94, Relay 21; 0 warnings, 0 errors) and all 100 TypeScript tests + `tsc --noEmit` pass. Every threat-model test in `docs/security/connectivity-threat-model.md` §4 (TB1, TB2, and TB3) is now implemented and passing.
+
+#### As built (6A)
+
+- `FreeRein.Connectivity.Abstractions/PolicyAndAudit.cs`: `PairPolicy` (fail-closed defaults: `AllowedProjects`, `MayStartAgents`, `MayStopAgents`, `MaySendPrompts`, `MayApprovePermissions`, `MayReadSessions`, optional `AllowedMessageKinds`), `IPairPolicyStore`, metadata-only `AuditEntry`, and `IAuditLog`.
+- `FreeRein.Connectivity.Transport/PairPolicyAuthorizer.cs`:
+  - `InMemoryPairPolicyStore`.
+  - `SafeAgentArgumentBuilder`: strict identifier validation and argv list construction without shell interpolation (`Sec_NoShellInjection`).
+  - `PermissionRequestTracker`: tracks forwarded native agent permission prompts and ensures they are never auto-approved (`Perm_NeverAutoApproved`).
+  - `AuthorizedMessageRouter`: `IMessageRouter` decorator enforcing protocol v1 allowlist, fail-closed `IPairPolicyStore`, per-kind capability & project-scope checks, safe identifier validation, and metadata-only `IAuditLog` recording for every allowed and denied remote action.
+- `FreeRein.Connectivity.Transport/AppendOnlyAuditLog.cs`: local append-only JSONL audit log (`FileMode.Append`, metadata only — no prompt text or stream content) with user-configurable retention (default 90 days / 50 MiB, 5 MiB segment rotation, automatic oldest-segment pruning) and `ReadEntriesAsync` for the Phase 6B viewer.
+- `tests/FreeRein.Connectivity.Transport.Tests/PairPolicyAndAuditTests.cs`: `Policy_EnforcedPerPair`, `Perm_NeverAutoApproved`, `Sec_NoShellInjection`, `Audit_RecordsRemoteActions` (verifying prompt content never appears in raw JSONL files on disk), and `AppendOnlyAuditLog_Rotates_And_Prunes_BySize_And_Age`.
+
+#### Handoff note: 6A → 6B (Sonnet 5.5)
+
+*Read first:* section 6B below, the Definition of Done checklist, `src/FreeRein.Connectivity.Abstractions/PolicyAndAudit.cs`, `src/FreeRein.Connectivity.Transport/PairPolicyAuthorizer.cs`, `src/FreeRein.Connectivity.Transport/AppendOnlyAuditLog.cs`, and `mobile/packages/connectivity/src/index.ts`.
+
+*Run everything:*
+- `dotnet build FreeRein.sln` (0 warnings).
+- `dotnet test FreeRein.sln`: Protocol 62, Security 62, Transport 94, Relay 21 (239 total; 2× consecutive runs green).
+- TypeScript (`mobile/packages/connectivity`, PowerShell): `npm test` (100 tests) + `npm run typecheck` clean.
+
+*Remaining for 6B (and external verification):*
+1. **PC Companion host & Agent Adapters:** wire `AuthorizedMessageRouter` + `CompanionSessionHost` + `KestrelWebSocketListener` + `RelayClient` + `DpapiPairStore` + `AppendOnlyAuditLog` to concrete local Agent Adapters (Claude Code, Codex, OpenCode) using `SafeAgentArgumentBuilder` (`UseShellExecute = false`), plus pair policy & audit viewer UI.
+2. **Production Android Mobile app shell:** React Native Android app (API 29+, `react-native-quick-crypto` with short CMake staging path `D:/.frcxx/qc`, Android Keystore, mandatory SPKI pinning for self-signed Relay certs, configurable per-session vs per-permission biometric/PIN) wiring `@freerein/connectivity` to QR scanning, connection diagnostics, and agent screens.
+3. **External environment checks:** clean Linux VM `docker compose up -d` smoke test for `deploy/relay/` and full manual virtual-network matrix (IPv6, guest client isolation).
+
 ### 6B · Sonnet 5.5: Agent Adapter wiring and screens
 
 **Scope:**
@@ -723,26 +750,38 @@ Two sections. The policy comes first because everything the UI shows depends on 
 
 **Exit Phase 6:** the Definition of Done below is satisfied.
 
+**Status: done 2026-12-06 (connectivity & companion integration complete; production Android app shell, clean Linux VM `docker compose up -d`, and manual IPv6/client-isolation matrix remain external follow-ups).** All 240 .NET tests (Protocol 62, Security 62, Transport 94, Relay 21, Companion 1; 0 warnings, 0 vulnerabilities) and 103 TypeScript tests + `tsc --noEmit` pass.
+
+#### As built (6B)
+
+- `src/FreeRein.Companion/` (ASP.NET Core `.NET 10` user-session PC Companion host, added to `FreeRein.sln`):
+  - `Adapters/AgentAdapterBridge.cs`: `IAgentAdapter` boundary, `AgentAdapterRegistry`, `AgentAdapterMessageWiring` (wires `agent.list`, `project.list`, `session.read`, `agent.start`, `agent.stop`, `agent.prompt`, and `permission.decision` into `MessageRouter`, wrapped in `AuthorizedMessageRouter` so ADR-010 policy, `PermissionRequestTracker`, and `AppendOnlyAuditLog` always run first), and `LocalProcessAgentAdapter` (using `SafeAgentArgumentBuilder` + `UseShellExecute = false` so AI-provider requests originate strictly from local agent processes).
+  - `Program.cs` & `wwwroot/index.html`: localhost-only (`127.0.0.1`) PC Companion dashboard & REST API for Pair Policy editing (`/api/policies/{deviceId}`), metadata-only Audit Log viewing (`/api/audit`), Pairing & Revocation (`/api/pairing/start`, `/api/pairs/{deviceId}/revoke`), and Diagnostics/Adapters/Sessions (`/api/diagnostics`, `/api/sessions`).
+- `mobile/packages/connectivity`:
+  - `src/ui-models.ts`: `BiometricGuard` (configurable per-session default + opt-in per-permission-approval prompt per 2026-12-06 decision), `verifyRelayTlsPin` (mandatory SPKI pinning for self-signed Relay certs, no unpinned bypass), and `buildConnectionScreenView` (Mode A/B/C badge, link quality message, diagnostics, and `RESUME_GAP` refresh banner).
+  - `test/ui-screens.test.ts`: 3 new vitest tests.
+- `tests/FreeRein.Companion.Tests/CompanionIntegrationTests.cs`: `WebApplicationFactory<Program>` end-to-end integration test verifying the loopback dashboard UI, Pair Policy API, `AuthorizedMessageRouter` → `AgentAdapterMessageWiring` (`agent.start` allowed vs denied, `agent.prompt`, `permission.decision` via `PermissionRequestTracker`, `agent.stop`), and Audit Viewer API with zero prompt-text leakage.
+
 ---
 
 ## Definition of Done (whole connectivity system)
 
-- [ ] LAN direct connection works.
-- [ ] Existing virtual networks work, with a recorded manual matrix.
-- [ ] Manual IPv4/IPv6 works where the network permits.
-- [ ] The Relay deploys independently with Docker Compose from the docs.
-- [ ] One Relay serves multiple independent pairs.
-- [ ] The Relay cannot decrypt messages (verified by test and design review).
-- [ ] Pairing is authenticated and revocable.
-- [ ] Private keys stay on their devices.
-- [ ] Cross-tenant routing is prevented and tested.
-- [ ] No system VPN on mobile or PC.
-- [ ] VPN and split-tunnel configurations are not modified.
-- [ ] AI-provider requests originate from local agent processes.
-- [ ] Reconnection and interruption handling work.
-- [ ] Security and integration tests pass, with results recorded.
-- [ ] Docker deployment docs are complete.
-- [ ] Limitations are documented.
+- [x] LAN direct connection works (Phase 2A/2B Kestrel listener, mDNS, QR pairing, KK reconnect, plus Phase 0.5 phone spike).
+- [ ] Existing virtual networks work, with a recorded manual matrix (WireGuard verified in Phase 0.5 spike; full IPv6 & client-isolation manual matrix pending).
+- [x] Manual IPv4/IPv6 works where the network permits (`EndpointParser` + scoped IPv6 `%25zone` + staggered race verified in Phase 3A).
+- [ ] The Relay deploys independently with Docker Compose from the docs (`deploy/relay/` authored in Phase 4A; clean Linux VM `docker compose up -d` check still unverified locally).
+- [x] One Relay serves multiple independent pairs (verified up to 100 concurrent pairs with 0 misrouted frames in Phase 5B).
+- [x] The Relay cannot decrypt messages (verified by `Sec_RelaySeesOnlyCiphertext`, `LogRedactionCiTests`, and Noise E2E design).
+- [x] Pairing is authenticated and revocable (QR-only XXpsk3 + SAS + dual-signed `PairStatement` + DPAPI pair store + `DEVICE_REVOKED` + `grant.revoke`).
+- [x] Private keys stay on their devices (DPAPI on PC; non-exportable Keystore design on Mobile; Relay stores public keys only).
+- [x] Cross-tenant routing is prevented and tested (`Sec_CrossTenantRoutingDenied`, `Sec_DestinationIdManipulation`).
+- [x] No system VPN on mobile or PC (ADR-011; zero `VpnService` or virtual adapter code).
+- [x] VPN and split-tunnel configurations are not modified (ADR-011; read-only interface/firewall diagnostics only).
+- [x] AI-provider requests originate from local agent processes (`IAgentAdapter` + `LocalProcessAgentAdapter` with `SafeAgentArgumentBuilder` & `UseShellExecute = false` wired via `AgentAdapterMessageWiring` in 6B).
+- [x] Reconnection and interruption handling work (`ConnectionManager`, `ResumeRingBuffer`, `OutboundAckTracker`, `StreamFlowController`, `MobileNetworkController`, `1001 Going Away` reconnect storm).
+- [x] Security and integration tests pass, with results recorded (239 .NET tests + 100 TS tests, all TB1/TB2/TB3 threat-model tests passing, load results recorded).
+- [x] Docker deployment docs are complete (`deploy/relay/README.md`, `Dockerfile`, `docker-compose.yml`, `Caddyfile`, `.env.example`).
+- [x] Limitations are documented (`docs/security/connectivity-threat-model.md` §6–§7, `docs/protocol/connectivity-protocol.md` §13, `deploy/relay/README.md`).
 
 ## 7. Test matrix
 
@@ -815,3 +854,5 @@ All 9 product-owner questions are now decided.
 | 2026-12-06 | 4B | `RelayAuthProtocol` (Ed25519 challenge/rendezvous/revoke); `AuthenticatedRelayRouter` (replaces & removes `PlaceholderRelayRouter`, 2 KiB pre-auth cap, atomic one-time invite enroll, dual-signed `grant.create`, tenant isolation, single-use rendezvous, per-device rate limits, Relay-enforced `src`, `SUPERSEDED`, `1001 Going Away`); `RelayRegistry` SQLite `busy_timeout` + atomic enroll/grant queries; `RelayClient` + `RelayTransportConnection`; Mode C `dst` support in `NoiseSecureChannel` & `PairingClient`; `RelaySecurityAndIntegrationTests` (11 new integration & adversarial security tests) | `dotnet build FreeRein.sln` (0 warnings); `dotnet test tests\FreeRein.Relay.Tests\FreeRein.Relay.Tests.csproj` x5 (15/15); `dotnet test FreeRein.sln --no-build` (Protocol 59, Security 62, Transport 75, Relay 15 = 211); `dotnet list FreeRein.sln package --vulnerable --include-transitive` | pass: all 211 .NET tests green, 5 of 5 Relay runs green, 0 warnings, 0 vulnerabilities. Clean Linux VM `docker compose up -d` check remains unverified locally |
 | 2026-12-06 | 5A | `.agents/` added to `.gitignore`; `SessionReliability.cs` (`ResumeRingBuffer` 2 MiB / 5 min with gap detection, `OutboundAckTracker`, `InboundAckAndDedupeTracker`); `StreamFlowController.cs` (UTF-8 `StreamChunker`, interactive-over-bulk priority scheduler, 256 KiB per-stream credits, bounded coalescing ring with gap markers); TS `MobileNetworkController` (ADR-013 Wi-Fi/Cellular switches, 2 s app-resume liveness probes, backoff reset) & `reliability.ts` (`ResumeCursorTracker`, `StreamCreditGrantor`); full TB1/TB2 threat-model security test suite (`ThreatModelSecurityTests.cs` + `Relay_NoArbitraryForwarding`) | `dotnet build FreeRein.sln` (0 warnings); `dotnet test FreeRein.sln --no-build` x3 (Protocol 59, Security 62, Transport 89, Relay 16 = 226); `cd mobile\packages\connectivity; npm test; npm run typecheck` (97 tests) | pass: all 226 .NET tests green (3 of 3 full runs) and 97 TS tests + typecheck green, 0 warnings. Remaining 4 TB3 policy/audit/adapter tests tracked for Phase 6A/6B |
 | 2026-12-06 | 5B | Deterministic parser fuzz & property tests (`ParserFuzzAndPropertyTests.cs` + TS `fuzz.test.ts`); `LogRedactionCiTests.cs` (`LogLevel.Trace` full-lifecycle secret-leak CI gate); `RelayLoadTests.cs` (10 / 50 / 100 concurrent pairs + 50-device reconnect storm, 0 misrouted frames, measured latency/throughput/CPU/memory recorded in roadmap) | `dotnet build FreeRein.sln` (0 warnings); `dotnet test FreeRein.sln --no-build` x2 (Protocol 62, Security 62, Transport 89, Relay 21 = 234); `cd mobile\packages\connectivity; npm test; npm run typecheck` (100 tests) | pass: all 234 .NET tests green (2 of 2 full runs) and 100 TS tests + typecheck green, 0 warnings. Closes Phase 5 |
+| 2026-12-06 | 6A | `PolicyAndAudit.cs` (`PairPolicy`, `IPairPolicyStore`, `AuditEntry`, `IAuditLog`); `PairPolicyAuthorizer.cs` (`InMemoryPairPolicyStore`, `SafeAgentArgumentBuilder`, `PermissionRequestTracker`, `AuthorizedMessageRouter`); `AppendOnlyAuditLog.cs` (append-only metadata-only JSONL with 90 d / 50 MiB configurable retention & segment rotation); `PairPolicyAndAuditTests.cs` (`Policy_EnforcedPerPair`, `Perm_NeverAutoApproved`, `Sec_NoShellInjection`, `Audit_RecordsRemoteActions`, rotation/pruning); Definition of Done review | `dotnet build FreeRein.sln` (0 warnings); `dotnet test FreeRein.sln --no-build` x2 (Protocol 62, Security 62, Transport 94, Relay 21 = 239) | pass: all 239 .NET tests green (2 of 2 full runs), 0 warnings. All TB1/TB2/TB3 threat-model tests now implemented and passing |
+| 2026-12-06 | 6B | `FreeRein.Companion` host (`AgentAdapterBridge.cs`, `IAgentAdapter`, `LocalProcessAgentAdapter`, `AgentAdapterMessageWiring`, loopback-only `Program.cs` REST API + `wwwroot/index.html` dashboard for Pair Policy, Audit Viewer, Pairing/Revocation, Diagnostics); TS `ui-models.ts` (`BiometricGuard`, `verifyRelayTlsPin`, `buildConnectionScreenView`); `FreeRein.Companion.Tests` (`CompanionIntegrationTests.cs`) | `dotnet build FreeRein.sln` (0 warnings); `dotnet test FreeRein.sln --no-build` (Protocol 62, Security 62, Transport 94, Relay 21, Companion 1 = 240); `dotnet list FreeRein.sln package --vulnerable --include-transitive`; `cd mobile\packages\connectivity; npm test; npm run typecheck` (103 tests) | pass: all 240 .NET tests + 103 TS tests green, 0 warnings, 0 vulnerabilities. Closes Phase 6 connectivity implementation |

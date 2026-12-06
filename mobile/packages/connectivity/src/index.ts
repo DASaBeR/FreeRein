@@ -99,3 +99,12 @@ export {
   type CreditPayload,
   type ResumeRequestPayload,
 } from './reliability';
+export {
+  BiometricGuard,
+  buildConnectionScreenView,
+  verifyRelayTlsPin,
+  type BiometricPolicyMode,
+  type ConnectionScreenView,
+  type RelayTlsPinConfig,
+  type RelayTlsPinResult,
+} from './ui-models';

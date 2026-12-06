@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FreeRein PC Companion</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --text:#f1f5f9; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--text); padding:24px; }
+    h1 { margin:0 0 4px; font-size:22px; }
+    .sub { color:var(--muted); margin:0 0 20px; font-size:13px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; }
+    .card { background:var(--card); border:1px solid #334155; border-radius:10px; padding:16px; }
+    .card h2 { margin:0 0 12px; font-size:15px; color:var(--accent); }
+    table { width:100%; border-collapse:collapse; font-size:12px; }
+    th, td { text-align:left; padding:6px 8px; border-bottom:1px solid #334155; }
+    th { color:var(--muted); font-weight:600; }
+    button { background:var(--accent); color:#0f172a; border:none; border-radius:6px; padding:6px 12px; font-weight:600; cursor:pointer; }
+    button.danger { background:var(--err); color:#fff; }
+    input[type=text] { background:#0f172a; color:var(--text); border:1px solid #475569; border-radius:6px; padding:6px 8px; width:100%; margin-bottom:8px; }
+    label { display:block; font-size:12px; margin:4px 0; }
+    .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; background:#334155; }
+    .pill.ok { background:rgba(34,197,94,.2); color:var(--ok); }
+    .pill.err { background:rgba(239,68,68,.2); color:var(--err); }
+    code { font-size:11px; color:#cbd5e1; word-break:break-all; }
+  </style>
+</head>
+<body>
+  <h1>FreeRein PC Companion</h1>
+  <p class="sub">Localhost-only control plane (127.0.0.1) &middot; Pair Policies (ADR-010) &middot; Metadata-only Audit Log &middot; Diagnostics</p>
+
+  <div class="grid">
+    <section class="card">
+      <h2>Diagnostics &amp; Adapters</h2>
+      <div id="diag">Loading...</div>
+    </section>
+
+    <section class="card">
+      <h2>Pair Policy Editor</h2>
+      <input id="polDevice" type="text" placeholder="Mobile Device ID" />
+      <input id="polProjects" type="text" placeholder="Allowed projects (comma-separated, e.g. proj-alpha,proj-beta)" />
+      <label><input id="polStart" type="checkbox" /> May start agents</label>
+      <label><input id="polStop" type="checkbox" /> May stop agents</label>
+      <label><input id="polPrompt" type="checkbox" /> May send prompts</label>
+      <label><input id="polPerm" type="checkbox" /> May approve permissions (never auto-approved)</label>
+      <label><input id="polRead" type="checkbox" checked /> May read sessions</label>
+      <button onclick="savePolicy()">Save Policy</button>
+      <div id="polStatus" class="sub" style="margin-top:8px;"></div>
+    </section>
+  </div>
+
+  <section class="card" style="margin-top:16px;">
+    <h2>Append-Only Audit Log (Metadata Only &mdash; Prompt Contents Never Recorded)</h2>
+    <table>
+      <thead><tr><th>UTC Time</th><th>Device</th><th>Kind</th><th>Seq</th><th>Project</th><th>Outcome</th><th>Reason</th></tr></thead>
+      <tbody id="auditBody"><tr><td colspan="7">Loading...</td></tr></tbody>
+    </table>
+  </section>
+
+  <script>
+    async function refresh() {
+      const diag = await fetch('/api/diagnostics').then(r => r.json());
+      document.getElementById('diag').innerHTML =
+        `<p><strong>Device ID:</strong> <code>${diag.deviceId}</code></p>` +
+        `<p><strong>Fingerprint:</strong> <code>${diag.fingerprint}</code></p>` +
+        `<p><strong>Paired devices:</strong> ${diag.pairedCount} &middot; <strong>Audit segments:</strong> ${diag.auditSegments}</p>` +
+        `<p><strong>Adapters:</strong> ${(diag.adapters || []).map(a => a.displayName).join(', ')}</p>`;
+
+      const audit = await fetch('/api/audit?limit=100').then(r => r.json());
+      const body = document.getElementById('auditBody');
+      if (!audit.length) {
+        body.innerHTML = '<tr><td colspan="7" style="color:#94a3b8;">No remote actions recorded yet.</td></tr>';
+      } else {
+        body.innerHTML = audit.slice().reverse().map(e =>
+          `<tr><td>${e.timestampUtc}</td><td><code>${e.peerDeviceId}</code></td><td>${e.kind}</td><td>${e.seq}</td><td>${e.projectId || '-'}</td><td><span class="pill ${e.outcome === 1 ? 'ok' : 'err'}">${e.outcome}</span></td><td>${e.reason || '-'}</td></tr>`
+        ).join('');
+      }
+    }
+
+    async function savePolicy() {
+      const id = document.getElementById('polDevice').value.trim();
+      if (!id) return;
+      const projects = document.getElementById('polProjects').value.split(',').map(s => s.trim()).filter(Boolean);
+      const res = await fetch(`/api/policies/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          allowedProjects: projects,
+          mayStartAgents: document.getElementById('polStart').checked,
+          mayStopAgents: document.getElementById('polStop').checked,
+          maySendPrompts: document.getElementById('polPrompt').checked,
+          mayApprovePermissions: document.getElementById('polPerm').checked,
+          mayReadSessions: document.getElementById('polRead').checked
+        })
+      });
+      document.getElementById('polStatus').textContent = res.ok ? `Saved policy for ${id}.` : 'Failed to save policy.';
+    }
+
+    refresh();
+  </script>
+</body>
+</html>
+
