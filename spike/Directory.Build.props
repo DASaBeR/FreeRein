@@ -1,0 +1,4 @@
+<Project>
+  <!-- Intentionally empty: the spike is throwaway code and must not inherit the production rules of the repository root
+       (warnings as errors, analyzers, XML docs). It builds exactly as it did before the solution scaffold existed. -->
+</Project>

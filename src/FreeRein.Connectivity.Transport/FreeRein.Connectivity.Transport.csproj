@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>FreeRein.Connectivity.Transport</RootNamespace>
+    <Description>FreeRein connectivity transport, Noise secure channel, connection state machine, message router, manual endpoint parser, and mDNS contracts.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FreeRein.Connectivity.Abstractions\FreeRein.Connectivity.Abstractions.csproj" />
+    <ProjectReference Include="..\FreeRein.Connectivity.Protocol\FreeRein.Connectivity.Protocol.csproj" />
+    <ProjectReference Include="..\FreeRein.Connectivity.Security\FreeRein.Connectivity.Security.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="FreeRein.Connectivity.Transport.Tests" />
+  </ItemGroup>
+</Project>

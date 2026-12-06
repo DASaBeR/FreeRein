@@ -1,0 +1,58 @@
+# Fixed, prefixed Compose project name so 'docker compose down' never collides with other stacks on a shared server.
+name: freerein-relay
+
+services:
+  relay:
+    # Prefer a prebuilt image pinned by digest (never build .NET SDK images on a low-RAM VPS).
+    # For local builds on a dev machine, build and transfer via 'docker save' / 'docker load', then run 'docker compose up -d --no-build'.
+    image: ${FREEREIN_RELAY_IMAGE:-ghcr.io/zeroone/freerein-relay:latest}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env
+    volumes:
+      - relay-data:/data
+    expose:
+      - "8080"
+    # Admin (/healthz, /metrics) stays loopback-only inside the container (127.0.0.1:9090); never publish it.
+    healthcheck:
+      test: ["CMD", "dotnet", "FreeRein.Relay.dll", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    mem_limit: 512m
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    stop_grace_period: 30s
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    # Note: Docker-published ports bypass ufw (Docker writes its own iptables rules).
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    environment:
+      - RELAY_DOMAIN=${RELAY_DOMAIN}
+    depends_on:
+      relay:
+        condition: service_healthy
+
+volumes:
+  relay-data:
+  caddy-data:
+  caddy-config:
+

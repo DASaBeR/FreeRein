@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>FreeRein.Connectivity.Security</RootNamespace>
+    <Description>FreeRein secure channel primitives: Noise_XXpsk3 and Noise_KK (25519, ChaChaPoly, SHA256), transport session with rekey and fail-closed decryption, SAS, device identity and key store abstraction. No I/O.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FreeRein.Connectivity.Protocol\FreeRein.Connectivity.Protocol.csproj" />
+    <PackageReference Include="NSec.Cryptography" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="FreeRein.Connectivity.Security.Tests" />
+    <InternalsVisibleTo Include="FreeRein.Connectivity.Security.Windows" />
+  </ItemGroup>
+</Project>

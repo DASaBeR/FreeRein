@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>FreeRein.Connectivity.Security.Windows</RootNamespace>
+    <Description>Windows key store for the FreeRein device identity: DPAPI (CurrentUser) with app entropy, in a file with a user-only ACL.</Description>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FreeRein.Connectivity.Security\FreeRein.Connectivity.Security.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="FreeRein.Connectivity.Security.Tests" />
+  </ItemGroup>
+</Project>

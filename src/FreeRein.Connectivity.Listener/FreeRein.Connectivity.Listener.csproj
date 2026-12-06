@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>FreeRein.Connectivity.Listener</RootNamespace>
+    <Description>FreeRein PC-side Kestrel WebSocket listener with explicit interface binding and pre-handshake limits.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FreeRein.Connectivity.Abstractions\FreeRein.Connectivity.Abstractions.csproj" />
+    <ProjectReference Include="..\FreeRein.Connectivity.Protocol\FreeRein.Connectivity.Protocol.csproj" />
+    <ProjectReference Include="..\FreeRein.Connectivity.Transport\FreeRein.Connectivity.Transport.csproj" />
+  </ItemGroup>
+</Project>

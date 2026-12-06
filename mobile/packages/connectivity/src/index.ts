@@ -1,0 +1,85 @@
+// FreeRein connectivity protocol v1: TypeScript implementation. Codec (Phase 1A) and Noise secure channel primitives (Phase 1B). No I/O.
+export * from './constants';
+export * from './errors';
+export {
+  associatedData,
+  canonicalHeaderText,
+  encodeHeader,
+  isIdentifierChar,
+  isValidIdentifier,
+  isValidMessageId,
+  parseHeader,
+  requiresChannelAndId,
+  validateHeader,
+  type FrameType,
+  type OuterHeader,
+} from './header';
+export {decodeFrame, encodeFrame, type Frame} from './frame';
+export {decodeInner, encodeInner, utf8Length, type InnerMessage, type JsonObject, type PeerRole} from './inner';
+export {defaultSchema, parseSchema, type FieldSpec, type FieldType, type KindDirection, type KindSpec, type MessageSchema, type SchemaLimits} from './schema';
+export {isSupportedMajor, negotiateMinor} from './version';
+export {nobleCrypto, type NoiseCrypto} from './noise/crypto';
+export {
+  DEFAULT_REKEY_POLICY,
+  MAX_MESSAGE_LENGTH,
+  MAX_PLAINTEXT_LENGTH,
+  NoiseError,
+  NoiseHandshake,
+  NoiseHandshakeResult,
+  NoiseKeyPair,
+  NoiseTransportSession,
+  protocolName,
+  type NoiseFailure,
+  type NoiseHandshakeOptions,
+  type NoisePattern,
+  type RekeyPolicy,
+} from './noise/noise';
+export {base32, computeSas, deviceIds, prologue, sign, signingPublicKey, verify, SAS_DIGITS, type NoiseMode} from './noise/freerein';
+export {
+  DiagnosticCode,
+  diagnoseConnectionFailure,
+  diagnosticMessage,
+  fromProtocolError,
+  linkQualityMessage,
+  meshVpnUnavailableHint,
+  portForwardingWarning,
+  type ConnectFailureContext,
+  type DiagnosticHint,
+  type DiagnosticReport,
+  type EndpointKind,
+  type LinkQualityLevel,
+} from './diagnostics';
+export {
+  ConnectionStateTracker,
+  DEFAULT_BACKOFF_CONFIG,
+  DEFAULT_TIMING_CONFIG,
+  PeerEndpointBook,
+  classifyTailscaleAdapter,
+  computeBackoffMs,
+  parseManualEndpoint,
+  planEndpointRace,
+  selectEndpoints,
+  type AdaptiveTimingConfig,
+  type AdapterState,
+  type BackoffConfig,
+  type ConnectionEndpoint,
+  type ConnectionState,
+  type EndpointSelectionOptions,
+  type LinkQuality,
+  type NetworkAvailability,
+  type NetworkTransportKind,
+  type NonVpnNetworkMonitor,
+  type StaggeredEndpointAttempt,
+} from './connection';
+export {
+  decodeBase64Url,
+  encodeBase64Url,
+  encodePairStatementCanonical,
+  encodePairingMessage3Payload,
+  parsePairingUri,
+  signPairStatement,
+  verifyPairStatement,
+  type PairStatement,
+  type PairingMessage3Payload,
+  type PairingQrPayload,
+} from './pairing';

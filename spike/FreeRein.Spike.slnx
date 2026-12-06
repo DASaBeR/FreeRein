@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/pc-listener/">
+    <Project Path="pc-listener/PcListener.csproj" />
+  </Folder>
+  <Folder Name="/probe/">
+    <Project Path="probe/Probe.csproj" />
+  </Folder>
+  <Folder Name="/relay/">
+    <Project Path="relay/Relay.csproj" />
+  </Folder>
+  <Project Path="Spike.Common/Spike.Common.csproj" />
+</Solution>

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>FreeRein.Connectivity.Windows</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Description>Windows-specific FreeRein connectivity adapters: DNS-SD mDNS advertiser/browser (dnsapi.dll), read-only Windows Firewall and network profile diagnostic, and non-VPN network monitor.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FreeRein.Connectivity.Abstractions\FreeRein.Connectivity.Abstractions.csproj" />
+    <ProjectReference Include="..\FreeRein.Connectivity.Protocol\FreeRein.Connectivity.Protocol.csproj" />
+    <ProjectReference Include="..\FreeRein.Connectivity.Transport\FreeRein.Connectivity.Transport.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="FreeRein.Connectivity.Transport.Tests" />
+  </ItemGroup>
+</Project>

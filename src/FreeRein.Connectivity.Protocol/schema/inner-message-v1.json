@@ -1,0 +1,44 @@
+{
+  "$comment": "Single source of truth for the v1 inner message envelope limits, the kind allowlist and per-kind body rules. Loaded by the .NET codec (embedded resource) and by mobile/packages/connectivity (copied by scripts/sync-schema.mjs; a test fails if the copies differ). Derived from docs/protocol/connectivity-protocol.md sections 5, 6 and 10. Required fields are the ones the protocol doc lists without a question mark. Kinds with specified=false have no body layout in the doc yet: their body must be a JSON object and only the generic limits apply. Unknown body fields are ignored (ADR-005: new optional fields are minor-version changes). String caps are 32 KiB (decision of 2026-12-04) so that ordinary v1 messages fit one Noise transport message. The encoded inner message itself is limited to 65,519 bytes (MaxInnerMessageBytes, FRAME_TOO_LARGE), because JSON escaping can grow a string up to six-fold; larger payloads need chunking (a later minor version). maxObjectProperties applies to every JSON object, envelope included, and is checked with nesting depth before the schema (MALFORMED_FRAME).",
+  "schemaVersion": 1,
+  "limits": {
+    "maxSafeInteger": 9007199254740991,
+    "maxKindLength": 64,
+    "maxCorrLength": 64,
+    "maxStringBytes": 32768,
+    "maxPropertyNameBytes": 256,
+    "maxObjectProperties": 1024,
+    "maxJsonDepth": 16,
+    "maxArrayItems": 256
+  },
+  "directions": {
+    "$comment": "m2p = sent by the Mobile, received by the PC. p2m = sent by the PC, received by the Mobile.",
+    "values": ["both", "m2p", "p2m"]
+  },
+  "kinds": {
+    "hello":                { "direction": "both", "specified": true,  "body": { "minor": { "type": "uint", "required": true }, "features": { "type": "stringArray", "maxItems": 64, "maxStringBytes": 64 }, "lastSeqReceived": { "type": "uint" } } },
+    "hello.ack":            { "direction": "both", "specified": true,  "body": { "minor": { "type": "uint", "required": true }, "features": { "type": "stringArray", "maxItems": 64, "maxStringBytes": 64 }, "lastSeqReceived": { "type": "uint" } } },
+    "ping":                 { "direction": "both", "specified": true,  "body": {} },
+    "pong":                 { "direction": "both", "specified": true,  "body": {} },
+    "ack":                  { "direction": "both", "specified": true,  "body": { "upTo": { "type": "uint", "required": true } } },
+    "credit":               { "direction": "both", "specified": true,  "body": { "stream": { "type": "string", "required": true, "maxStringBytes": 128 }, "bytes": { "type": "uint", "required": true } } },
+    "rekey":                { "direction": "both", "specified": true,  "body": {} },
+    "resume":               { "direction": "m2p",  "specified": true,  "body": { "lastSeqReceived": { "type": "uint", "required": true } } },
+    "agent.list":           { "direction": "m2p",  "specified": true,  "body": {} },
+    "agent.list.result":    { "direction": "p2m",  "specified": false, "body": {} },
+    "agent.start":          { "direction": "m2p",  "specified": true,  "body": { "agent": { "type": "string", "required": true, "maxStringBytes": 128 }, "projectId": { "type": "string", "required": true, "maxStringBytes": 256 }, "options": { "type": "object", "required": true } } },
+    "agent.stop":           { "direction": "m2p",  "specified": true,  "body": { "sessionId": { "type": "string", "required": true, "maxStringBytes": 128 } } },
+    "agent.prompt":         { "direction": "m2p",  "specified": true,  "body": { "sessionId": { "type": "string", "required": true, "maxStringBytes": 128 }, "text": { "type": "string", "required": true, "maxStringBytes": 32768 }, "attachments": { "type": "array", "maxItems": 16 } } },
+    "agent.response":       { "direction": "p2m",  "specified": false, "body": {} },
+    "agent.stream":         { "direction": "p2m",  "specified": true,  "body": { "sessionId": { "type": "string", "required": true, "maxStringBytes": 128 }, "stream": { "type": "string", "required": true, "maxStringBytes": 128 }, "chunk": { "type": "string", "required": true, "maxStringBytes": 32768 }, "eof": { "type": "bool", "required": true } } },
+    "agent.lifecycle":      { "direction": "p2m",  "specified": true,  "body": { "sessionId": { "type": "string", "required": true, "maxStringBytes": 128 }, "state": { "type": "enum", "required": true, "values": ["started", "idle", "busy", "exited", "crashed"] } } },
+    "permission.request":   { "direction": "p2m",  "specified": true,  "body": { "requestId": { "type": "string", "required": true, "maxStringBytes": 128 } } },
+    "permission.decision":  { "direction": "m2p",  "specified": true,  "body": { "requestId": { "type": "string", "required": true, "maxStringBytes": 128 }, "decision": { "type": "enum", "required": true, "values": ["allow", "deny"] }, "scope": { "type": "string", "required": true, "maxStringBytes": 64 } } },
+    "session.status":       { "direction": "p2m",  "specified": false, "body": {} },
+    "session.read":         { "direction": "m2p",  "specified": false, "body": {} },
+    "project.list":         { "direction": "m2p",  "specified": true,  "body": {} },
+    "pair.confirm":         { "direction": "both", "specified": false, "body": {} },
+    "identity.rotate":      { "direction": "both", "specified": false, "body": {} },
+    "error":                { "direction": "both", "specified": true,  "body": { "corr": { "type": "string", "maxStringBytes": 64 }, "code": { "type": "string", "required": true, "maxStringBytes": 64 }, "retryable": { "type": "bool", "required": true } } }
+  }
+}

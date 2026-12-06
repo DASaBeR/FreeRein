@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>FreeRein.Connectivity.Protocol</RootNamespace>
+    <Description>FreeRein connectivity wire protocol: frame codec, outer header, inner messages, kind allowlist, schema validation, version negotiation. No cryptography and no I/O.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Single source of truth shared with the TypeScript package (see mobile/packages/connectivity). -->
+    <EmbeddedResource Include="schema\inner-message-v1.json" LogicalName="inner-message-v1.json" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="FreeRein.Connectivity.Protocol.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,74 @@
+# FreeRein spike relay. Three variants (see spike/README.md):
+#
+#   Variant 1 — domain + automatic TLS (Caddy, Let's Encrypt):
+#     RELAY_DOMAIN=relay.example.com docker compose --profile domain up -d --build
+#     clients use: wss://relay.example.com
+#
+#   Variant 2 — IP only, self-signed cert pinned by the clients:
+#     docker compose --profile ip run --rm relay-ip gen-cert --ip <server public ip> --out /data/relay.pfx  # prints the pin
+#     docker compose --profile ip up -d --build
+#     clients use: wss://<ip>:8443 with pin sha256/...
+#
+#   Variant 3 — IP only, plain ws (no TLS):
+#     docker compose --profile ip up -d --build
+#     clients use: ws://<ip>:8080
+#
+# Spike only: no device authentication. Shut it down after testing (docker compose --profile ip down).
+
+# Fixed project name: without it Compose uses the folder name ("relay"), which could collide with another
+# project on a shared server, and "down" would then touch that project's containers.
+name: freerein-spike
+
+x-relay: &relay
+  build: { context: .., dockerfile: relay/Dockerfile }
+  image: freerein/spike-relay:local
+  restart: unless-stopped
+  mem_limit: 256m   # shared servers: the relay must never push other services out of memory
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  volumes:
+    - relay-data:/data
+
+services:
+  # Server that already runs Nginx: one container serves all three variants at once.
+  #   127.0.0.1:18080 -> for the host Nginx (variant 1, TLS by certbot), never public
+  #   8443            -> variant 2 (self-signed, pinned)
+  #   8080            -> variant 3 (plain ws)
+  #   docker compose --profile nginx up -d --build
+  relay-nginx:
+    <<: *relay
+    profiles: [nginx]
+    ports:
+      - "127.0.0.1:${RELAY_NGINX_PORT:-18080}:8080"
+      - "${RELAY_TLS_PORT:-8443}:8443"
+      - "${RELAY_PLAIN_PORT:-8080}:8080"
+
+  # Variants 2 and 3 only: relay ports published directly.
+  relay-ip:
+    <<: *relay
+    profiles: [ip]
+    ports: ["8080:8080", "8443:8443"]
+
+  # Variant 1: relay reachable only through Caddy.
+  relay:
+    <<: *relay
+    profiles: [domain]
+    expose: ["8080"]
+
+  caddy:
+    profiles: [domain]
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      - RELAY_DOMAIN=${RELAY_DOMAIN:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [relay]
+
+volumes:
+  relay-data:
+  caddy-data:

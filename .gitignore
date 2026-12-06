@@ -1,0 +1,29 @@
+# Build output
+bin/
+obj/
+.vs/
+*.user
+TestResults/
+node_modules/
+dist/
+coverage/
+
+# Secrets and key material must never be committed (WireGuard configs, private keys, certificates)
+*.conf
+*.key
+*.pem
+*.pfx
+*.p12
+*.crt
+*.keystore
+!spike/mobile/android/app/debug.keystore
+# spike nginx site file holds no secrets and is documentation for the deployment
+!spike/relay/nginx-freerein-relay.conf
+
+# Local data
+data/
+*.db
+*.sqlite
+*.log
+.env
+.env.*

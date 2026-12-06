@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <RootNamespace>FreeRein.Relay</RootNamespace>
+    <AssemblyName>FreeRein.Relay</AssemblyName>
+    <Description>FreeRein self-hosted Relay (Mode C): forwards end-to-end-encrypted frames between authorized devices without storing payloads.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FreeRein.Connectivity.Abstractions\FreeRein.Connectivity.Abstractions.csproj" />
+    <ProjectReference Include="..\FreeRein.Connectivity.Protocol\FreeRein.Connectivity.Protocol.csproj" />
+    <ProjectReference Include="..\FreeRein.Connectivity.Security\FreeRein.Connectivity.Security.csproj" />
+    <ProjectReference Include="..\FreeRein.Connectivity.Transport\FreeRein.Connectivity.Transport.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="FreeRein.Relay.Tests" />
+  </ItemGroup>
+</Project>
+

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>FreeRein.Connectivity</RootNamespace>
+    <Description>FreeRein connectivity contracts: transport, secure channel, connection manager and message router interfaces, connection state model and diagnostic codes.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FreeRein.Connectivity.Protocol\FreeRein.Connectivity.Protocol.csproj" />
+  </ItemGroup>
+</Project>

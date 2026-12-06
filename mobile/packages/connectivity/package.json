@@ -1,0 +1,25 @@
+{
+  "name": "@freerein/connectivity",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FreeRein connectivity protocol v1, TypeScript implementation: frame codec, outer header, inner messages, kind allowlist, schema validation, version negotiation, and the Noise XXpsk3/KK secure channel primitives. No I/O.",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "sideEffects": false,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "sync-schema": "node scripts/sync-schema.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@noble/ciphers": "2.4.0",
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0"
+  }
+}

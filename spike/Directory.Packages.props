@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <!-- The spike projects pin their own package versions; the repository root uses central package management. -->
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>
