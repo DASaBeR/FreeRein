@@ -1429,7 +1429,18 @@ public sealed partial class AntigravitySessionBridgeProvider : ISessionBridgePro
                     TryAttachWatcher();
                 }
 
-                await CheckForChangesAsync().ConfigureAwait(false);
+                try
+                {
+                    await CheckForChangesAsync().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch
+                {
+                    // Transient filesystem lock or parse race; retry on the next poll tick.
+                }
             }
         }
 
@@ -1471,11 +1482,10 @@ public sealed partial class AntigravitySessionBridgeProvider : ISessionBridgePro
                 return;
             }
 
-            lastFileLength = fi.Length;
-            lastFileWriteUtc = fi.LastWriteTimeUtc;
-
             ParsedAntigravityTranscript parsed = owner.ParseCached(sessionId, resolvedTranscriptPath, projects);
             BridgedSessionSummary summary = owner.BuildSummary(parsed, resolvedTranscriptPath, resolvedSurfaceName, cliInfo: null);
+            lastFileLength = fi.Length;
+            lastFileWriteUtc = fi.LastWriteTimeUtc;
 
             foreach (ChatTranscriptItem item in parsed.Items)
             {

@@ -847,7 +847,18 @@ public sealed class ClaudeCodeSessionBridgeProvider : ISessionBridgeProvider, IA
                     break;
                 }
 
-                await CheckForChangesAsync().ConfigureAwait(false);
+                try
+                {
+                    await CheckForChangesAsync().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch
+                {
+                    // Transient filesystem lock or parse race; retry on the next poll tick.
+                }
             }
         }
 
@@ -880,12 +891,11 @@ public sealed class ClaudeCodeSessionBridgeProvider : ISessionBridgeProvider, IA
                 return;
             }
 
-            lastFileLength = fi.Length;
-            lastFileWriteUtc = fi.LastWriteTimeUtc;
-
             string? encodedDir = Path.GetFileName(Path.GetDirectoryName(path));
             ParsedClaudeTranscript parsed = owner.ParseCached(sessionId, path, encodedDir, projects);
             BridgedSessionSummary summary = owner.BuildSummary(parsed, path);
+            lastFileLength = fi.Length;
+            lastFileWriteUtc = fi.LastWriteTimeUtc;
 
             foreach (ChatTranscriptItem item in parsed.Items)
             {

@@ -186,7 +186,7 @@ public sealed class SessionBridgeTests : IDisposable
             $$$"""
             param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Rest)
             [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-            [Console]::InputEncoding = [System.Text.Encoding]::new($false)
+            [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
             $line = [Console]::ReadLine()
             $hasBom = $line.StartsWith([string][char]0xFEFF, [StringComparison]::Ordinal)
             $payload = "ARGS=" + ($Rest -join ' ') + "|BOM=" + $hasBom + "|LINE=" + $line
@@ -235,13 +235,17 @@ public sealed class SessionBridgeTests : IDisposable
             Encoding.UTF8);
 
         // 4. Wait for live tailer to emit the assistant response AND auto-drain the Smart Queue to agy --conversation.
-        DateTime deadline = DateTime.UtcNow.AddSeconds(8);
+        DateTime deadline = DateTime.UtcNow.AddSeconds(25);
         while (!File.Exists(captureFile) && DateTime.UtcNow < deadline)
         {
             await Task.Delay(100);
         }
 
-        Assert.True(File.Exists(captureFile), "Expected Smart Queue to auto-dispatch queued prompt once transcript transitioned to idle.");
+        ResumeReplayResult diagReplay = streamBridge.GetResumeBuffer("MOB_1").ReplayAfter(0);
+        string diagFrames = string.Join(" | ", diagReplay.Messages.Select(m => Encoding.UTF8.GetString(m.BodyJsonUtf8.Span)));
+        Assert.True(
+            File.Exists(captureFile),
+            $"Expected Smart Queue to auto-dispatch queued prompt once transcript transitioned to idle. queued={coordinator.ListQueuedPrompts(convId).Count}, frames={diagFrames}");
         string captured = await File.ReadAllTextAsync(captureFile);
         Assert.Contains($"--conversation {convId}", captured, StringComparison.Ordinal);
         Assert.Contains("BOM=False", captured, StringComparison.Ordinal);

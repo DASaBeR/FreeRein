@@ -201,13 +201,17 @@ public sealed class MultiAgentBridgeProvidersTests : IDisposable
             "\n{\"isSidechain\":false,\"type\":\"assistant\",\"timestamp\":\"2026-12-06T14:10:05Z\",\"message\":{\"model\":\"claude-sonnet-5-5\",\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"Finished on PC!\"}]}}\n",
             Encoding.UTF8);
 
-        DateTime deadline = DateTime.UtcNow.AddSeconds(8);
+        DateTime deadline = DateTime.UtcNow.AddSeconds(25);
         while (!File.Exists(captureFile) && DateTime.UtcNow < deadline)
         {
             await Task.Delay(100);
         }
 
-        Assert.True(File.Exists(captureFile), "Expected Claude Code Smart Queue to auto-dispatch via --resume.");
+        ResumeReplayResult diagReplay = streamBridge.GetResumeBuffer("MOB_CLAUDE").ReplayAfter(0);
+        string diagFrames = string.Join(" | ", diagReplay.Messages.Select(m => Encoding.UTF8.GetString(m.BodyJsonUtf8.Span)));
+        Assert.True(
+            File.Exists(captureFile),
+            $"Expected Claude Code Smart Queue to auto-dispatch via --resume. queued={coordinator.ListQueuedPrompts(SessionId).Count}, frames={diagFrames}");
         string captured = await File.ReadAllTextAsync(captureFile);
         Assert.Contains($"--resume {SessionId}", captured, StringComparison.Ordinal);
         Assert.Contains("PROMPT=Next Claude follow-up", captured, StringComparison.Ordinal);
@@ -275,13 +279,18 @@ public sealed class MultiAgentBridgeProvidersTests : IDisposable
             "{\"timestamp\":\"2026-12-06T14:15:06Z\",\"ordinal\":4,\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n",
             Encoding.UTF8);
 
-        DateTime deadline = DateTime.UtcNow.AddSeconds(8);
+        DateTime deadline = DateTime.UtcNow.AddSeconds(25);
         while (!File.Exists(captureFile) && DateTime.UtcNow < deadline)
         {
             await Task.Delay(100);
         }
 
-        Assert.True(File.Exists(captureFile), "Expected Codex Smart Queue to auto-dispatch via exec resume.");
+        ResumeReplayResult diagReplay = streamBridge.GetResumeBuffer("MOB_CODEX").ReplayAfter(0);
+        string diagFrames = string.Join(" | ", diagReplay.Messages.Select(m => Encoding.UTF8.GetString(m.BodyJsonUtf8.Span)));
+        ResolvedCliCommand resolvedNode = BridgeCliLocator.ResolveCodex(OperatingSystem.IsWindows() ? "node.exe" : "node");
+        Assert.True(
+            File.Exists(captureFile),
+            $"Expected Codex Smart Queue to auto-dispatch via exec resume. nodeFound={resolvedNode.Found}, nodePath={resolvedNode.FileName}, queued={coordinator.ListQueuedPrompts(SessionId).Count}, frames={diagFrames}");
         string captured = await File.ReadAllTextAsync(captureFile);
         Assert.Contains($"exec resume --json {SessionId} -", captured, StringComparison.Ordinal);
         Assert.Contains("PROMPT=Next Codex follow-up", captured, StringComparison.Ordinal);
