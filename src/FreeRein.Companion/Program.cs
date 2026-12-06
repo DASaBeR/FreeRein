@@ -181,6 +181,11 @@ public sealed class Program
         builder.Services.AddSingleton<CompanionConnectivityService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<CompanionConnectivityService>());
 
+        // Serve the dashboard from the embedded copy of wwwroot: works from any working directory and in a
+        // single-file publish (no loose wwwroot folder next to the .exe).
+        builder.Environment.WebRootFileProvider =
+            new Microsoft.Extensions.FileProviders.ManifestEmbeddedFileProvider(typeof(Program).Assembly, "wwwroot");
+
         WebApplication app = builder.Build();
         app.UseDefaultFiles();
         app.UseStaticFiles();

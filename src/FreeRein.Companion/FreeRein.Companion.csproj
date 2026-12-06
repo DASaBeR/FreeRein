@@ -5,7 +5,14 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationIcon>wwwroot\favicon.ico</ApplicationIcon>
+    <!-- The dashboard (wwwroot) is embedded in the assembly so a single-file publish is truly one .exe. -->
+    <GenerateEmbeddedFilesManifest>true</GenerateEmbeddedFilesManifest>
   </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="wwwroot\**\*" />
+    <PackageReference Include="Microsoft.Extensions.FileProviders.Embedded" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\FreeRein.Connectivity.Abstractions\FreeRein.Connectivity.Abstractions.csproj" />

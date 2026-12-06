@@ -35,20 +35,24 @@ jobs:
           dotnet build FreeRein.sln --configuration Release
           dotnet test FreeRein.sln --configuration Release --no-build
 
-      - name: Publish PC Companion (win-x64 self-contained)
+      - name: Publish PC Companion (win-x64 single-file .exe, no .NET install needed)
         shell: pwsh
         run: |
           dotnet publish src/FreeRein.Companion/FreeRein.Companion.csproj `
             --configuration Release `
             --runtime win-x64 `
             --self-contained true `
-            -o dist/FreeRein.Companion-win-x64
-          Compress-Archive -Path dist/FreeRein.Companion-win-x64/* -DestinationPath FreeRein.Companion-win-x64.zip
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -o dist/companion
+          Copy-Item dist/companion/FreeRein.Companion.exe FreeRein-Companion-win-x64.exe
 
       - uses: actions/upload-artifact@v4
         with:
           name: companion-win-x64
-          path: FreeRein.Companion-win-x64.zip
+          path: FreeRein-Companion-win-x64.exe
+          if-no-files-found: error
 
   relay-linux:
     name: Build & Verify Self-Hosted Relay (linux-x64)

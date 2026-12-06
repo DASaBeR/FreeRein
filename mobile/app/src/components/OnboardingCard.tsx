@@ -6,6 +6,8 @@ interface OnboardingCardProps {
   qrInput: string;
   onChangeQrInput: (val: string) => void;
   onPair: () => void;
+  /** Opens the in-app camera scanner for the PC pairing QR. */
+  onScanQr: () => void;
   discoveredHosts: readonly DiscoveredHost[];
   statusMessage: string;
   connecting: boolean;
@@ -15,6 +17,7 @@ export function OnboardingCard({
   qrInput,
   onChangeQrInput,
   onPair,
+  onScanQr,
   discoveredHosts,
   statusMessage,
   connecting,
@@ -54,8 +57,16 @@ export function OnboardingCard({
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Pair with QR or One-Time Link</Text>
         <Text style={styles.hint}>
-          Scanning the PC QR code with your phone camera opens FreeRein automatically. If your camera isn’t handy, copy the one-time pairing link on your computer and paste it below.
+          On your computer, click “Show Pairing QR” in the FreeRein Companion, then tap Scan QR code below. If your camera isn’t handy, copy the one-time pairing link on your computer and paste it instead.
         </Text>
+        <TouchableOpacity
+          style={[styles.primaryBtn, connecting && styles.btnDisabled]}
+          disabled={connecting}
+          onPress={onScanQr}
+          accessibilityRole="button"
+          accessibilityLabel="Scan QR code">
+          <Text style={styles.primaryBtnText}>Scan QR code</Text>
+        </TouchableOpacity>
         <TextInput
           style={styles.input}
           multiline

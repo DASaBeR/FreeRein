@@ -8,7 +8,7 @@
 
 **Self-hosted, end-to-end encrypted mobile remote control for AI coding agents running on your PC.**
 
-Monitor live agent runs, approve or deny tool permissions from anywhere, and send follow-up prompts to **Claude Code**, **Codex**, **OpenCode**, and local CLI agents on your Windows PC from your Android phone — without handing your code, prompts, or keys to any third-party cloud.
+Monitor live agent runs, approve or deny tool permissions from anywhere, and send follow-up prompts to the coding agents on your Windows PC from your Android phone (live today: **Google Antigravity**; **Claude Code**, **Codex**, and **OpenCode** adapters are planned) — without handing your code, prompts, or keys to any third-party cloud.
 
 [![FreeRein CI](https://github.com/DASaBeR/FreeRein/actions/workflows/ci.yml/badge.svg)](https://github.com/DASaBeR/FreeRein/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -84,14 +84,103 @@ Every layer is verified across automated unit/integration/fuzz/load tests and li
 
 | Component | Status | Verified Coverage |
 |---|---|---|
-| **`.NET 10` Solution (`FreeRein.sln`)** | Passing | **245 / 245** tests across Protocol (62), Security (62), Transport (94), Relay (21), and Companion (6); **0 warnings**, **0 vulnerable packages** |
+| **`.NET 10` Solution (`FreeRein.sln`)** | Passing | **253 / 253** tests across Protocol (62), Security (62), Transport (94), Relay (21), and Companion (14); **0 warnings**, **0 vulnerable packages** |
 | **TypeScript Core (`@freerein/connectivity`)** | Passing | **106 / 106** Vitest tests (`Noise` cross-language vectors, fuzzing, Relay auth, UI state, network switching); **0 audit vulnerabilities** |
 | **Live Phone ↔ PC E2E** | Verified | Tested on **Xiaomi Redmi 9T** (Android 12 / API 31) ↔ Windows 11 PC Companion: Keystore persistence, live QR `Noise_XXpsk3` pairing (matching SAS), `Noise_KK` reconnect, **7 ms** encrypted `ping/pong`, and live PC-side revoke ([report](docs/implementation/mobile-e2e-results.md)) |
 | **Self-Hosted Relay Container** | CI Verified | Non-root chiseled .NET 10 Docker image validated in `.github/workflows/ci.yml` (`--read-only`, `--cap-drop ALL`, `512m` limit, healthcheck, Admin CLI) |
 
 ---
 
-## Quick Start
+## Getting Started (Windows PC + Android Phone)
+
+This is the guide for **using** FreeRein. No developer tools are needed: you download two files from the [latest release](https://github.com/DASaBeR/FreeRein/releases/latest) and follow the steps below. (Want to build from source instead? See [Build from Source](#build-from-source-developers).)
+
+### What you need
+
+| Item | Requirement |
+|---|---|
+| **PC** | Windows 10 / 11, 64-bit. Nothing else to install: the `.exe` carries its own .NET runtime. |
+| **Phone** | Android 10 or newer (API 29+), 64-bit ARM (`arm64-v8a`, which is almost every phone made since 2017). |
+| **Network** | PC and phone on the **same Wi-Fi** for the first setup. Away from home you can add a [self-hosted Relay](#optional-use-it-away-from-home-mode-c-relay) later. |
+| **An AI agent on the PC** | See [Supported agents](#supported-agents). Today the live integration is **Google Antigravity (`agy`)**. |
+
+### Step 1: Install the PC Companion (one file)
+
+1. Download **`FreeRein-Companion-win-x64.exe`** from the [latest release](https://github.com/DASaBeR/FreeRein/releases/latest) and put it somewhere permanent, for example `C:\Tools\FreeRein\`.
+2. Double-click it. A console window opens and the Companion starts. **Keep that window open**: closing it stops FreeRein.
+3. Windows may show a blue **SmartScreen** warning because the beta is not code-signed: click **More info → Run anyway**. You can compare the file with `SHA256SUMS.txt` from the release page first.
+4. Windows Firewall will ask whether to allow FreeRein on networks. Tick **Private networks** and click **Allow**. This is what lets your phone reach the PC over your home Wi-Fi.
+5. Open **http://127.0.0.1:47322** in your PC browser. This dashboard only listens on your own PC (loopback) and is never reachable from the network.
+
+> **Tip:** if your Wi-Fi is set to the **Public** network profile in Windows, the firewall blocks your phone. Set it to **Private** under *Settings → Network & internet → Wi-Fi → your network → Network profile type*.
+
+### Step 2: Install the Android app
+
+1. On your phone, download **`FreeRein-android-arm64-v8a.apk`** from the same release page (or download it on the PC and send it to the phone).
+2. Open the file. Android will ask you to allow installs from this source (your browser or file manager): allow it. If **Google Play Protect** shows a prompt, choose **Install anyway**. The beta APK is signed with a test key and is not on the Play Store yet.
+3. Open **FreeRein**. You will see the welcome card.
+
+### Step 3: Add the project folder an agent may work in
+
+FreeRein never lets the phone browse your disk. You decide which folders are allowed.
+
+1. In the PC dashboard open **Projects → Approved Workspace Folders**.
+2. Fill in:
+   - **Short Workspace ID**: for example `my-app`
+   - **Friendly Name** (optional): for example `My Web App`
+   - **Folder Path on This PC**: for example `D:\Projects\MyApp`
+3. Click **Add Workspace**.
+
+### Step 4: Pair your phone (one time per phone)
+
+1. In the dashboard open **Devices & Pairing** and click **Show Pairing QR**. A one-time QR code appears (valid for about 2 minutes).
+2. In the FreeRein app on the phone, tap **Scan QR code**, allow camera access (used only for this scan), and point the camera at the QR code on your PC screen. FreeRein reads it and starts pairing right away.
+   *Prefer not to use the camera?* Click **Copy Pairing Link** on the PC, send it to your phone (for example in a note-to-self chat), and paste it into the **Pair with QR or One-Time Link** box, then tap **Connect & Verify Code**. Scanning the QR with your phone's own camera app also works: tap the `freerein://pair…` link it shows.
+3. A **6-digit code** appears on both the phone and the PC. If the two codes **match**, click **Approve** on the PC. If they differ, click **Reject**: someone else may be intercepting.
+4. Under **Device Access Control**, choose which workspace folders this phone may use and what it may do (start/stop agents, send prompts, approve permissions), then **Save**. A new phone has **no access until you save this**.
+
+**Pairing more than one phone:** each QR code works for **one phone only**. After a phone pairs, the dashboard says *"That QR code was used"*. Click **Pair another phone** to generate a fresh code for the next phone, and repeat steps 2-4. Every paired phone is listed under **Devices**, and you can revoke any of them at any time.
+
+### Step 5: Run an agent on your project and control it from your phone
+
+1. In the dashboard's session view, click **Start an Agent Session**, choose the **Agent** and the **Workspace Folder** you added, optionally name the session, and click **Start Session**. (If you just want to look around first, click **Try Interactive Demo**.)
+2. On the phone the session appears in the list. Open it to:
+   - **watch** the live output,
+   - **answer questions** the agent asks (each in its own tab),
+   - **Allow** or **Deny** permission requests. Nothing is ever auto-approved, and a request left unanswered is denied,
+   - **send follow-up prompts**.
+3. Done for the day? Stop the session from the phone or the dashboard.
+
+### Supported agents
+
+| Agent | Status |
+|---|---|
+| **Google Antigravity (`agy`)** | **Live.** Install the Antigravity CLI so that `agy.exe` is on your `PATH` or at `%USERPROFILE%\.gemini\bin\agy.exe`. To use another location, set the environment variable `FREEREIN_COMPANION__AntigravityExecutable` to the full path before starting the Companion. |
+| **Claude Code**, **Codex CLI**, **OpenCode** | **Planned.** They are listed in the Companion but are placeholders: starting one does not yet launch the real CLI. Live adapters are on the roadmap. |
+| **Interactive Demo** | Built in. A scripted agent that shows questions and permission prompts, useful to try the phone UI without installing anything. |
+
+### Optional: use it away from home (Mode C Relay)
+
+On the same Wi-Fi the phone talks straight to the PC. To reach your PC from mobile data, host the small **Relay** container on any server you control (it only ever sees encrypted data). Follow [deploy/relay/README.md](deploy/relay/README.md), then start the Companion with the environment variable `FREEREIN_COMPANION__RelayUrl=wss://your-relay.example/ws` and pair again. Already using **Tailscale** or **WireGuard**? Phone and PC can connect across that tunnel with no Relay.
+
+### Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| **Scan QR code** says camera permission was denied | Allow *Camera* for FreeRein in Android *Settings → Apps → FreeRein → Permissions*, or use the paste-link option. |
+| Phone says the PC was not found | Same Wi-Fi? Wi-Fi network profile set to **Private**? Firewall prompt allowed for Private networks? Some guest/hotel Wi-Fi blocks device-to-device traffic, so use the Relay there. |
+| *"That QR code was used"* or *expired* | Normal: every code is single-use and lasts about 2 minutes. Click **Pair another phone** / **New QR**. |
+| *"A phone is waiting for your approval"* | Approve or reject the pending 6-digit code in the dashboard, then generate the next QR. |
+| The 6-digit codes do not match | Click **Reject** and start again. Do not approve. |
+| *"Antigravity CLI was not found"* | Install `agy`, or set `FREEREIN_COMPANION__AntigravityExecutable`. |
+| Lost or sold a phone | Dashboard → **Devices** → **Revoke**. That phone is cut off immediately. |
+| Start over completely | Close the Companion and delete `%LOCALAPPDATA%\FreeRein` (keys, paired phones, policies). You will need to pair again. |
+
+Your keys and paired phones live in `%LOCALAPPDATA%\FreeRein`, encrypted with your Windows account (DPAPI). Audit logs there contain metadata only, never your prompts or code.
+
+---
+
+## Build from Source (Developers)
 
 ### Prerequisites
 

@@ -28,6 +28,7 @@ import {MobileSessionController, type SessionSnapshot} from './src/sessionContro
 import {QuestionTabs} from './src/components/QuestionTabs';
 import {ActivityFeed} from './src/components/ActivityFeed';
 import {OnboardingCard} from './src/components/OnboardingCard';
+import {QrScannerModal} from './src/components/QrScannerModal';
 
 type Tab = 'activity' | 'sessions' | 'connect' | 'settings';
 
@@ -42,6 +43,7 @@ export default function App() {
   const [snap, setSnap] = useState<SessionSnapshot | null>(null);
 
   const [qrInput, setQrInput] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [endpointInput, setEndpointInput] = useState('');
   const [selectedAgent, setSelectedAgent] = useState('agy');
   const [selectedProject, setSelectedProject] = useState('');
@@ -439,6 +441,7 @@ export default function App() {
                 qrInput={qrInput}
                 onChangeQrInput={setQrInput}
                 onPair={() => void controller?.pairWithQrUri(qrInput.trim())}
+                onScanQr={() => setScannerOpen(true)}
                 discoveredHosts={snap?.discoveredHosts ?? []}
                 statusMessage={snap?.statusMessage ?? ''}
                 connecting={Boolean(snap?.connecting)}
@@ -707,6 +710,16 @@ export default function App() {
           </View>
         </View>
       </Modal>
+      <QrScannerModal
+        visible={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScanned={uri => {
+          // The QR is single-use and short-lived: pair immediately instead of making the user tap again.
+          setScannerOpen(false);
+          setQrInput(uri);
+          void controller?.pairWithQrUri(uri);
+        }}
+      />
       </SafeAreaView>
     </SafeAreaProvider>
   );

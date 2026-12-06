@@ -9,6 +9,8 @@
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />
     <!-- Relay persistence (Phase 4A, ADR-008). -->
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <!-- Companion dashboard assets are embedded so the PC Companion can ship as one self-contained .exe. -->
+    <PackageVersion Include="Microsoft.Extensions.FileProviders.Embedded" Version="10.0.15" />
     <!-- Test stack. -->
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.15" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
