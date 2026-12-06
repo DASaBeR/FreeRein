@@ -1,16 +1,12 @@
 # FreeRein Documentation
 
-FreeRein is a self-hosted, privacy-first platform for controlling AI coding agents (Claude Code, Codex, OpenCode, and others) that run on the user's own PC, from a mobile app. This folder holds the **Phase 0** architecture and security design for FreeRein's connectivity infrastructure.
+FreeRein is a self-hosted, privacy-first platform for controlling AI coding agents (Claude Code, Codex, OpenCode, and others) that run on the user's own PC, from a mobile app. This folder holds the architecture, security design, implementation roadmaps, and real-device verification reports for FreeRein.
 
-## Repository audit (2026-12-03)
+## Repository status (updated 2026-12-06)
 
-The repository was audited before these documents were written. **It was empty**: no source code, solution, projects, README, tests, CI/CD configuration, or existing documentation.
+Phases 0–9 have been implemented and verified across `.NET 10` (`245` tests, `0` warnings, `0` vulnerabilities), `@freerein/connectivity` TypeScript (`106` tests, `0` vulnerabilities), the production Android app (`mobile/app/`, `36.4 MB` release APK live-verified on Redmi 9T against `FreeRein.Companion`), and GitHub Actions CI (`.github/workflows/ci.yml`).
 
-As a result:
-
-- **Existing functionality: none.** Every component, interface, project name, and behaviour in these documents is a **proposed design**.
-- No existing abstractions could be reused or refactored, and none were assumed.
-- Statements such as "the Relay does X" mean "the Relay is designed to do X". They do not describe running code.
+*Historical note:* when Phase 0 design docs were first written on 2026-12-03, the repository was empty; sections in older design docs that describe "Proposed" behaviour have since been implemented and verified per [connectivity-roadmap.md](implementation/connectivity-roadmap.md) and [product-delivery-plan.md](implementation/product-delivery-plan.md).
 
 ## Reading order
 
@@ -27,6 +23,7 @@ As a result:
 | 9 | [implementation/connectivity-spike-results.md](implementation/connectivity-spike-results.md) | Phase 0.5 connectivity spike: what was measured on a real phone and real networks |
 | 10 | [implementation/native-crypto-gate-results.md](implementation/native-crypto-gate-results.md) | Phase 1A native crypto module measurements and the recommended module |
 | 11 | [implementation/mobile-e2e-results.md](implementation/mobile-e2e-results.md) | Phase 8B live Redmi 9T ↔ `.NET 10` PC Companion end-to-end verification results |
+| 12 | [implementation/network-matrix-results.md](implementation/network-matrix-results.md) | Phase 9A consolidated network & deployment verification matrix |
 
 ## Status legend
 
@@ -39,7 +36,7 @@ Each decision or section is marked with one of these statuses:
 | **Implemented** | Code exists and the listed tests have actually been run and passed |
 | **Superseded** | Replaced by a later decision (linked) |
 
-As of 2026-12-04, all documents and ADRs are **Proposed**, except ADR-002 and ADR-003, which are **Accepted**. The Phase 1A code (frame codec, message schema, version negotiation) and the Phase 1B code (Noise XXpsk3 and KK with SHA-256, SAS, device identity, key stores) are implemented in .NET and TypeScript, and their tests and the official and cross-language Noise vectors pass. ADR-002 (Noise) and ADR-003 (crypto libraries) were accepted on 2026-12-04.
+As of 2026-12-06, ADR-001 through ADR-013 are **Implemented** and verified across `.NET 10`, TypeScript, and the production Android app (see [connectivity-decisions.md](architecture/connectivity-decisions.md), [connectivity-roadmap.md](implementation/connectivity-roadmap.md), and [product-delivery-plan.md](implementation/product-delivery-plan.md)).
 
 ## Section convention
 

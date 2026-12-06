@@ -22,6 +22,7 @@ mobile/app/android/local.properties
 mobile/app/android/.gradle/
 mobile/app/android/build/
 mobile/app/android/app/build/
+.cxx/
 # spike nginx site file holds no secrets and is documentation for the deployment
 !spike/relay/nginx-freerein-relay.conf
 
@@ -32,6 +33,7 @@ data/
 *.log
 .env
 .env.*
+!.env.example
 
 # Local agent skills/config
 .agents/

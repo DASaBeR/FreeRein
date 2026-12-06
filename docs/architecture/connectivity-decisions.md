@@ -12,7 +12,7 @@ Format: Context → Options → Decision → Consequences.
 
 ## ADR-001: One application protocol over replaceable transports
 
-- **Status:** Proposed
+- **Status:** **Implemented** (Phases 1A–8B; verified in `.NET` and TypeScript across LAN, private networks, and Relay)
 - **Context:** There are three connection modes (LAN, private network, Relay). Agent Adapters must not depend on the transport.
 - **Options:**
   1. A separate protocol for each mode.
@@ -132,7 +132,7 @@ Format: Context → Options → Decision → Consequences.
 
 ## ADR-004: WebSocket as the common transport
 
-- **Status:** Proposed
+- **Status:** **Implemented** (Phases 2A–8B; Kestrel listener, `WebSocketTransportConnection`, `FreeRein.Relay`, RN WebSocket)
 - **Context:** The Relay needs a firewall-friendly, reverse-proxy-friendly transport. LAN and private networks need something that React Native supports without native TCP modules.
 - **Options:**
   1. Raw TCP everywhere.
@@ -155,7 +155,7 @@ Format: Context → Options → Decision → Consequences.
 
 ## ADR-005: Serialization format
 
-- **Status:** Proposed
+- **Status:** **Implemented** (Phase 1A; canonical outer header + JSON inner envelope with cross-language test vectors)
 - **Decision:**
   - Inner application messages are UTF-8 JSON, using `System.Text.Json` source generation on .NET and generated TypeScript types on mobile. A schema lives in `src/FreeRein.Connectivity.Protocol/schema/`.
   - The outer Relay header is compact JSON with a length prefix.
@@ -166,7 +166,7 @@ Format: Context → Options → Decision → Consequences.
 
 ## ADR-006: Discovery is separate from authorization
 
-- **Status:** Proposed
+- **Status:** **Implemented** (Phases 2A–8B; Windows DNS-SD & Android NsdManager advise endpoints only; Noise KK/XXpsk3 + pair store authorize)
 - **Decision:**
   - The PC advertises mDNS/DNS-SD service `_freerein._tcp` with these TXT records:
     - `v=1`
@@ -192,7 +192,7 @@ Format: Context → Options → Decision → Consequences.
 
 ## ADR-007: Relay device registration and authentication
 
-- **Status:** Proposed
+- **Status:** **Implemented** (Phase 4B & 8A; Ed25519 challenge-response, one-time hashed invites, dual-signed `grant.create`, single-use rendezvous)
 - **Context:** The Relay must stop unauthorized registration, open-relay abuse, and cross-tenant routing, without user accounts or an external IdP.
 - **Decision:**
   - **Enrollment:** the Relay operator creates a one-time, short-lived (default 24 h) **enrollment invite** with the admin CLI. The invite is bound to a *tenant* label. A device presents the invite once, together with its Ed25519 public key, and becomes a registered device in that tenant.
@@ -214,7 +214,7 @@ Format: Context → Options → Decision → Consequences.
 
 ## ADR-008: Relay persistence
 
-- **Status:** Proposed
+- **Status:** **Implemented** (Phases 4A–4B; SQLite WAL `relay.db` for tenants, public keys, hashed invites, grants & revocations only)
 - **Decision:**
   - SQLite in a single file on a `/data` volume, holding: tenants, devices (public keys only), invites (hashed), pair grants, and revocations.
   - **No message, payload, or transcript storage.** In-flight frames live only in bounded memory queues.
@@ -223,7 +223,7 @@ Format: Context → Options → Decision → Consequences.
 
 ## ADR-009: Private key storage
 
-- **Status:** Proposed
+- **Status:** **Implemented** (Phases 1B, 7A, 8A–8B; Windows DPAPI `CurrentUser` on PC, `AndroidKeyStore` AES-256-GCM on Android)
 - **Decision:**
   - **Windows:** private keys are encrypted with DPAPI (`ProtectedData`, `DataProtectionScope.CurrentUser`) plus app-specific entropy, and stored under `%LOCALAPPDATA%\FreeRein\keys`. They are never written in plaintext.
   - **Android:** an AES-256-GCM key is generated in Android Keystore (StrongBox where available, non-exportable). It wraps the X25519/Ed25519 private keys. Native Keystore X25519/Ed25519 is used where the OS version supports it.
@@ -235,7 +235,7 @@ Format: Context → Options → Decision → Consequences.
 
 ## ADR-010: Authorization of remote operations
 
-- **Status:** Proposed
+- **Status:** **Implemented** (Phases 6A–7B; `PairPolicy`, `AuthorizedMessageRouter`, `ProjectRegistry`, `SafeAgentArgumentBuilder`, `PermissionRequestTracker`, `AppendOnlyAuditLog`)
 - **Decision:**
   - The PC Companion accepts only typed, versioned message kinds from an allowlist, such as `agent.start`, `agent.stop`, `agent.prompt`, `permission.decision`, and `session.read`. **(1B)** The protocol v1 allowlist (protocol doc section 6) is the authority. An earlier draft listed `project.open`, which is not in v1. Opening a project is covered by `agent.start` with a `projectId` that the pair policy allows.
   - There is no "run arbitrary command" message.
@@ -246,7 +246,7 @@ Format: Context → Options → Decision → Consequences.
 
 ## ADR-011: No VPN or system network modification
 
-- **Status:** Proposed (non-negotiable product principle)
+- **Status:** **Implemented** (non-negotiable product principle; read-only `NetworkDiagnostics` & `WindowsFirewallDiagnostic`, zero VPN/route changes)
 - **Decision:**
   - FreeRein never installs virtual adapters and never uses `VpnService` or Network Extension.
   - It never changes routes, DNS, system proxy, or default gateway, and never touches another VPN's configuration.
@@ -261,7 +261,7 @@ Format: Context → Options → Decision → Consequences.
 
 ## ADR-012: Bounded buffers and backpressure
 
-- **Status:** Proposed
+- **Status:** **Implemented** (Phases 2A, 4B, 5A, 7B; `BoundedFrameBuffer`, `StreamFlowController` interactive preemption + 256 KiB credits + coalescing/gap markers, `ResumeRingBuffer`)
 - **Decision:**
   - Maximum frame size is 256 KiB (configurable down; the Relay enforces its own cap).
   - Each connection has a send queue of at most 64 frames or 4 MiB.
@@ -276,7 +276,7 @@ Format: Context → Options → Decision → Consequences.
 
 ## ADR-013: Endpoint selection and link-quality tolerance
 
-- **Status:** Proposed (new, from the Phase 0.5 spike)
+- **Status:** **Implemented** (Phases 3A, 5A, 8A–8B; staggered endpoint race, non-VPN Android `ConnectivityManager` callback, `MobileNetworkController`, 2 s app-resume liveness probe)
 - **Context:** A paired PC can have several endpoints at once (LAN address, private-network address, Relay). The spike showed that the best one changes with the phone's network, and that the "right" endpoint can be unusable for reasons the app cannot see.
 - **Evidence:**
   - Cellular → Wi-Fi switches break direct sockets but not a WireGuard tunnel; the app was retrying the LAN address from a carrier IP, where it can never work.

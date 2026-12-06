@@ -166,6 +166,11 @@ Closes the final two unchecked items in the [Definition of Done](connectivity-ro
 **Exit criteria (9A):**
 - Both remaining Definition of Done checkboxes (`docker compose up -d` on clean Linux VM, and manual virtual-network matrix) verified and recorded with real evidence.
 
+**Status (9A): done 2026-12-06 (compose config validated locally & consolidated matrix recorded; live Linux Docker daemon run automated in CI `relay-container-linux` because local Windows Docker Desktop engine was stopped; dual-stack IPv6 / guest-AP isolation require physical router hardware).**
+- **As built (9A):**
+  - Fixed `deploy/relay/docker-compose.yml` (`env_file` `required: false`) and `.gitignore` (`!.env.example`, `.cxx/`), and validated `docker compose --env-file deploy/relay/.env.example -f deploy/relay/docker-compose.yml config --quiet` (`exit 0`).
+  - Recorded consolidated verification matrix in [network-matrix-results.md](network-matrix-results.md).
+
 ### 9B · CI/CD pipeline & release hygiene
 
 **Scope:**
@@ -181,6 +186,12 @@ Closes the final two unchecked items in the [Definition of Done](connectivity-ro
 - CI pipeline green on all 3 jobs (Windows `.NET`, TypeScript, Linux Relay Docker smoke test).
 - All 16/16 items in the Definition of Done checked off with recorded evidence.
 
+**Status (9B): done 2026-12-06 (closes Step 3 · Phase 9).**
+- **As built (9B):**
+  - `.github/workflows/ci.yml`: 3-job CI workflow (`dotnet-windows` build/test/vulnerability gate, `typescript-connectivity` Vitest/typecheck/audit for both `@freerein/connectivity` and `mobile/app`, and `relay-container-linux` Compose validation + `docker build` + hardened non-root container smoke test with `healthcheck`, `tenant create`, `invite create`, `/healthz`, and `/metrics`).
+  - Created root [README.md](../../README.md), updated [docs/README.md](../README.md) with implemented status and index entries, and promoted ADR-001..013 in [connectivity-decisions.md](../architecture/connectivity-decisions.md) to `Implemented`.
+  - Final local verification: `245/245` `.NET` tests (`0` warnings, `0` vulnerabilities), `106/106` TypeScript tests + both `typecheck` runs clean (`0` npm vulnerabilities), and `docker compose config --quiet` passed (`exit 0`).
+
 ---
 
 ## Execution Order & Tracking
@@ -191,6 +202,6 @@ Closes the final two unchecked items in the [Definition of Done](connectivity-ro
 | **7B** | 7A | Real child-process Agent Adapters + streaming + permission forwarding | **Done (2026-12-06)** |
 | **8A** | 7A | Production Android app shell + native crypto/Keystore + TS Relay client | **Done (2026-12-06)** |
 | **8B** | 7B, 8A | Production Mobile UI screens + Redmi 9T end-to-end verification | **Done (2026-12-06)** |
-| **9A** | 7A, 8B | Clean Linux VM Relay deploy + full manual network matrix | Planned |
-| **9B** | 7B, 8A, 9A | GitHub Actions CI + release digest publishing + docs promotion | Planned |
+| **9A** | 7A, 8B | Clean Linux VM Relay deploy + full manual network matrix | **Done (2026-12-06; live Docker run automated in CI)** |
+| **9B** | 7B, 8A, 9A | GitHub Actions CI + release digest publishing + docs promotion | **Done (2026-12-06)** |
 

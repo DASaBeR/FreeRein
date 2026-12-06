@@ -1,0 +1,103 @@
+name: FreeRein CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dotnet-windows:
+    name: .NET 10 Build, Tests, Security & Vulnerability Audit (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore & Build (warnings as errors)
+        run: dotnet build FreeRein.sln --configuration Release
+
+      - name: Run full .NET test suite (Protocol, Security, Transport, Relay, Companion)
+        run: dotnet test FreeRein.sln --configuration Release --no-build --verbosity normal
+
+      - name: Check for vulnerable NuGet packages (fail on any hit)
+        shell: pwsh
+        run: |
+          $out = dotnet list FreeRein.sln package --vulnerable --include-transitive | Out-String
+          Write-Host $out
+          if ($out -match 'has the following vulnerable packages') {
+            Write-Error 'Vulnerable NuGet package detected!'
+            exit 1
+          }
+
+  typescript-connectivity:
+    name: TypeScript Connectivity & Mobile App Typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Test & audit @freerein/connectivity
+        working-directory: mobile/packages/connectivity
+        run: |
+          npm ci
+          npm test
+          npm run typecheck
+          npm audit --audit-level=moderate
+
+      - name: Typecheck & audit mobile/app
+        working-directory: mobile/app
+        run: |
+          npm ci
+          npm run typecheck
+          npm audit --audit-level=moderate
+
+  relay-container-linux:
+    name: Self-Hosted Relay Container Build & Smoke Test (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml
+        run: docker compose --env-file deploy/relay/.env.example -f deploy/relay/docker-compose.yml config --quiet
+
+      - name: Build chiseled non-root Relay image
+        run: |
+          docker build -f deploy/relay/Dockerfile -t freerein-relay:ci .
+          docker images --digests freerein-relay:ci
+
+      - name: Smoke test hardened container (read-only, cap_drop ALL, 512m, healthcheck, CLI)
+        run: |
+          mkdir -p /tmp/freerein-relay-ci-data
+          chmod 777 /tmp/freerein-relay-ci-data
+          docker run -d --name freerein-relay-ci \
+            --read-only \
+            --tmpfs /tmp \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --memory 512m \
+            -p 127.0.0.1:18080:8080 \
+            -p 127.0.0.1:19090:9090 \
+            -e FREEREIN_RELAY__DataDir=/data \
+            -e FREEREIN_RELAY__PublicUrl=wss://relay.ci.local/ws \
+            -v /tmp/freerein-relay-ci-data:/data \
+            freerein-relay:ci
+
+          trap 'docker rm -f freerein-relay-ci || true' EXIT
+          sleep 3
+          docker exec freerein-relay-ci dotnet /app/FreeRein.Relay.dll healthcheck --url http://127.0.0.1:9090/healthz
+          docker exec freerein-relay-ci dotnet /app/FreeRein.Relay.dll tenant create --name ci-home
+          docker exec freerein-relay-ci dotnet /app/FreeRein.Relay.dll invite create --tenant ci-home --ttl 1h --uses 1 > /dev/null
+          curl -fsS http://127.0.0.1:9090/healthz
+          curl -fsS http://127.0.0.1:9090/metrics | grep -q 'freerein_relay_active_connections'
+
