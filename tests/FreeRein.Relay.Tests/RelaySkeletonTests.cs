@@ -215,6 +215,18 @@ public sealed class RelaySkeletonTests : IDisposable
             healthHttpHandler: factory.Server.CreateHandler());
         Assert.Equal(0, hcCode);
         Assert.Contains("ok", swOut.ToString(), StringComparison.Ordinal);
+
+        // 5. --print-body echoes the response (used by CI to grep /metrics from inside the container).
+        using var bodyOut = new StringWriter();
+        using var bodyErr = new StringWriter();
+        int bodyCode = await RelayAdminCli.ExecuteAsync(
+            ["healthcheck", "--url", "http://localhost/metrics", "--print-body"],
+            registry,
+            bodyOut,
+            bodyErr,
+            healthHttpHandler: factory.Server.CreateHandler());
+        Assert.Equal(0, bodyCode);
+        Assert.Contains("freerein_relay_active_connections", bodyOut.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]

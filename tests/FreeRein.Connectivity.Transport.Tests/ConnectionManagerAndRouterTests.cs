@@ -228,8 +228,15 @@ public sealed class ConnectionManagerAndRouterTests
         await establishedFirst.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         // First session closes right after handshake -> manager enters Backoff -> advance ManualTimeProvider to trigger reconnect!
+        // The backoff timer is registered slightly after the state flips, so keep advancing the
+        // manual clock until the second session is up (a single Advance can race on slow CI runners).
         SpinWait.SpinUntil(() => manager.State == ConnectionState.Backoff, TimeSpan.FromSeconds(5));
-        time.Advance(TimeSpan.FromSeconds(1));
+        DateTime deadline = DateTime.UtcNow.AddSeconds(15);
+        while (!establishedSecond.Task.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            time.Advance(TimeSpan.FromSeconds(1));
+            await Task.WhenAny(establishedSecond.Task, Task.Delay(50));
+        }
 
         await establishedSecond.Task.WaitAsync(TimeSpan.FromSeconds(5));
         using var empty = JsonDocument.Parse("{}");

@@ -587,10 +587,23 @@ public sealed class Program
                 ? Results.Ok(new { projectId, removed = true })
                 : Results.NotFound());
 
-        app.MapPost("/api/pairing/start", (QrPairingService pairing, CompanionConnectivityService conn) =>
+        app.MapPost("/api/pairing/start", (QrPairingService pairing, CompanionConnectivityService conn, PendingSasCoordinator sas) =>
         {
             try
             {
+                // Every QR is single-use. To pair another phone (or after a page reload) the user just asks for a
+                // fresh QR: any unused window is replaced. Only refuse while a phone is waiting for SAS approval,
+                // otherwise we would silently kill that in-flight pairing.
+                if (sas.ListPending().Count > 0)
+                {
+                    return Results.Conflict(new
+                    {
+                        error = "A phone is waiting for your approval. Approve or reject it below first, then generate a new QR for the next phone.",
+                    });
+                }
+
+                pairing.CancelActiveSession();
+
                 IReadOnlyList<string> endpoints = conn.AdvertisedEndpoints.Count > 0
                     ? conn.AdvertisedEndpoints
                     : ["127.0.0.1:47321"];
@@ -609,6 +622,18 @@ public sealed class Program
             {
                 return Results.Conflict(new { error = ex.Message });
             }
+        });
+
+        app.MapGet("/api/pairing/status", (QrPairingService pairing, PendingSasCoordinator sas) =>
+        {
+            (string SessionId, DateTimeOffset ExpiresAt)? info = pairing.GetActiveSessionInfo();
+            return Results.Ok(new
+            {
+                active = info is not null,
+                sessionId = info?.SessionId,
+                expiresAt = info?.ExpiresAt,
+                pendingApprovals = sas.ListPending().Count,
+            });
         });
 
         app.MapPost("/api/pairing/cancel", (QrPairingService pairing) =>

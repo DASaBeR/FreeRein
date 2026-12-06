@@ -248,6 +248,47 @@ public sealed class CompanionPersistenceAndLivePairingTests : IDisposable
         Assert.DoesNotContain(pskB64, allLogs, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Companion_PairingStart_ReplacesUnusedQr_ForSecondPhone_AndStatusTracksWindow()
+    {
+        await using var factory = new Companion7ATestFactory(tempDir);
+        using HttpClient http = factory.CreateClient();
+
+        // Nothing open yet.
+        using (JsonDocument none = JsonDocument.Parse(await http.GetStringAsync("/api/pairing/status")))
+        {
+            Assert.False(none.RootElement.GetProperty("active").GetBoolean());
+        }
+
+        HttpResponseMessage first = await http.PostAsync("/api/pairing/start", content: null);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        using JsonDocument firstDoc = JsonDocument.Parse(await first.Content.ReadAsStringAsync());
+        string firstId = firstDoc.RootElement.GetProperty("sessionId").GetString()!;
+
+        // Asking again (second phone, or a reloaded page) must NOT 409: the unused window is replaced.
+        HttpResponseMessage second = await http.PostAsync("/api/pairing/start", content: null);
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        using JsonDocument secondDoc = JsonDocument.Parse(await second.Content.ReadAsStringAsync());
+        string secondId = secondDoc.RootElement.GetProperty("sessionId").GetString()!;
+        Assert.NotEqual(firstId, secondId);
+        Assert.NotEqual(
+            firstDoc.RootElement.GetProperty("qrUri").GetString(),
+            secondDoc.RootElement.GetProperty("qrUri").GetString());
+
+        using (JsonDocument status = JsonDocument.Parse(await http.GetStringAsync("/api/pairing/status")))
+        {
+            Assert.True(status.RootElement.GetProperty("active").GetBoolean());
+            Assert.Equal(secondId, status.RootElement.GetProperty("sessionId").GetString());
+            Assert.Equal(0, status.RootElement.GetProperty("pendingApprovals").GetInt32());
+        }
+
+        await http.PostAsync("/api/pairing/cancel", content: null);
+        using (JsonDocument closed = JsonDocument.Parse(await http.GetStringAsync("/api/pairing/status")))
+        {
+            Assert.False(closed.RootElement.GetProperty("active").GetBoolean());
+        }
+    }
+
     private sealed class CapturingLoggerProvider : ILoggerProvider
     {
         public ConcurrentQueue<string> Entries { get; } = new();

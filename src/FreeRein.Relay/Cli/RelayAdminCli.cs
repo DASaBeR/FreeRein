@@ -43,7 +43,8 @@ public static class RelayAdminCli
         if (cmd == "healthcheck")
         {
             string url = GetOption(args, "--url") ?? $"http://{defaultAdminBind}/healthz";
-            return await RunHealthcheckAsync(url, output, error, healthHttpHandler, cancellationToken).ConfigureAwait(false);
+            bool printBody = args.Any(a => string.Equals(a, "--print-body", StringComparison.OrdinalIgnoreCase));
+            return await RunHealthcheckAsync(url, printBody, output, error, healthHttpHandler, cancellationToken).ConfigureAwait(false);
         }
 
         await registry.EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
@@ -230,6 +231,7 @@ public static class RelayAdminCli
 
     private static async Task<int> RunHealthcheckAsync(
         string url,
+        bool printBody,
         TextWriter output,
         TextWriter error,
         HttpMessageHandler? handler,
@@ -242,6 +244,13 @@ public static class RelayAdminCli
             using HttpResponseMessage resp = await http.GetAsync(new Uri(url), cancellationToken).ConfigureAwait(false);
             if (resp.IsSuccessStatusCode)
             {
+                if (printBody)
+                {
+                    string body = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                    await output.WriteAsync(body).ConfigureAwait(false);
+                    return 0;
+                }
+
                 await output.WriteLineAsync("ok").ConfigureAwait(false);
                 return 0;
             }

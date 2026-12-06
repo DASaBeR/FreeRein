@@ -159,7 +159,7 @@ Run it inside the container with `docker compose exec relay freerein-relay <comm
 | `device list [--tenant <n>]` | List registered devices (IDs, fingerprints, last seen) |
 | `device revoke <deviceId>` | Remove a device and its grants, and drop its connections |
 | `grant list` / `grant revoke <a> <b>` | Inspect or remove pair grants |
-| `healthcheck` | Exit 0 if healthy (used by Docker) |
+| `healthcheck [--url U] [--print-body]` | Exit 0 if healthy (used by Docker); `--print-body` prints the response body (e.g. `/metrics`) |
 
 The admin interface is CLI-only, through `docker exec`. There is no web admin UI in v1.
 

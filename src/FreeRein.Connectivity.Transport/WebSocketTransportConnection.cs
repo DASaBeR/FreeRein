@@ -293,7 +293,7 @@ public sealed class WebSocketTransportConnection : ITransportConnection
             socket.Abort();
         }
 
-        await lifetimeCts.CancelAsync().ConfigureAwait(false);
+        await CancelQuietlyAsync(lifetimeCts).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -310,6 +310,21 @@ public sealed class WebSocketTransportConnection : ITransportConnection
         lifetimeCts.Dispose();
         sendCts.Dispose();
         socket.Dispose();
+    }
+
+    /// <summary>
+    /// Cancels <paramref name="cts"/> but tolerates a concurrent <see cref="DisposeAsync"/> having already disposed it
+    /// (a graceful close can still be flushing when the owner disposes the connection; the cancel is then moot).
+    /// </summary>
+    private static async ValueTask CancelQuietlyAsync(CancellationTokenSource cts)
+    {
+        try
+        {
+            await cts.CancelAsync().ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     private bool IsCloseInitiated
@@ -339,8 +354,8 @@ public sealed class WebSocketTransportConnection : ITransportConnection
 
         // The peer is gone: nothing queued can still be delivered, so do not wait for it.
         sendQueue.CompleteAndCancelPending();
-        await lifetimeCts.CancelAsync().ConfigureAwait(false);
-        await sendCts.CancelAsync().ConfigureAwait(false);
+        await CancelQuietlyAsync(lifetimeCts).ConfigureAwait(false);
+        await CancelQuietlyAsync(sendCts).ConfigureAwait(false);
         await WaitForSendLoopAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
 
         if (socket.State == WebSocketState.CloseReceived)
@@ -377,7 +392,7 @@ public sealed class WebSocketTransportConnection : ITransportConnection
         }
 
         sendQueue.CompleteAndCancelPending();
-        await sendCts.CancelAsync().ConfigureAwait(false);
+        await CancelQuietlyAsync(sendCts).ConfigureAwait(false);
         socket.Abort();
         await WaitForSendLoopAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
     }

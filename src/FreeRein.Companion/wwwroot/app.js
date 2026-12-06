@@ -936,16 +936,51 @@
     const res = await fetchJson('/api/pairing/start', { method: 'POST' });
     const box = document.getElementById('qrBox');
     if (!res.ok) {
-      box.innerHTML = `<div class="q-feedback error">${esc((res.data && res.data.error) || 'A pairing code is already active. Cancel it first to generate a new one.')}</div>`;
+      box.innerHTML = `<div class="q-feedback error">${esc((res.data && res.data.error) || 'Could not create a pairing code. Please try again.')}</div>`;
       return;
     }
 
-    state.pairingSession = { qrUri: res.data.qrUri, expiresAt: new Date(res.data.expiresAt).getTime() };
+    state.pairingSession = {
+      sessionId: res.data.sessionId,
+      qrUri: res.data.qrUri,
+      expiresAt: new Date(res.data.expiresAt).getTime(),
+      lastPoll: 0,
+      polling: false,
+    };
+    document.getElementById('startPairingBtn').textContent = 'New QR';
     document.getElementById('copyPairingBtn').style.display = 'inline-flex';
     document.getElementById('cancelPairingBtn').style.display = 'inline-flex';
     renderQrCountdown();
     clearInterval(startPairing._timer);
     startPairing._timer = setInterval(renderQrCountdown, 1000);
+  }
+
+  /** Every QR is single-use: once a phone pairs, the PC closes the window. Detect that so we never show a dead QR. */
+  async function pollPairingStatus() {
+    const sess = state.pairingSession;
+    if (!sess || sess.polling || Date.now() - sess.lastPoll < 2000) return;
+    sess.polling = true;
+    sess.lastPoll = Date.now();
+    try {
+      const res = await fetchJson('/api/pairing/status');
+      if (!res.ok || state.pairingSession !== sess) return;
+      sess.pendingApprovals = res.data.pendingApprovals || 0;
+      if (!res.data.active || res.data.sessionId !== sess.sessionId) {
+        // Window closed on the PC while we still had a countdown running -> a phone just paired (or it was replaced).
+        clearInterval(startPairing._timer);
+        state.pairingSession = null;
+        document.getElementById('copyPairingBtn').style.display = 'none';
+        document.getElementById('cancelPairingBtn').style.display = 'none';
+        document.getElementById('startPairingBtn').textContent = 'Pair another phone';
+        document.getElementById('qrBox').innerHTML = `<div class="q-feedback success">
+          <strong>That QR code was used.</strong> Each code works for one phone only.
+          To connect another phone, click <strong>Pair another phone</strong> to generate a new code.
+        </div>`;
+        await refreshAll();
+      }
+    } finally {
+      sess.polling = false;
+    }
   }
 
   function renderQrCountdown() {
@@ -957,16 +992,19 @@
       state.pairingSession = null;
       document.getElementById('copyPairingBtn').style.display = 'none';
       document.getElementById('cancelPairingBtn').style.display = 'none';
-      box.innerHTML = `<div class="q-feedback error">That pairing code expired for your security. Click <strong>Show Pairing QR</strong> to generate a fresh code.</div>`;
+      box.innerHTML = `<div class="q-feedback error">That pairing code expired for your security. Click <strong>New QR</strong> to generate a fresh code.</div>`;
       return;
     }
+    pollPairingStatus();
     const svg = window.FreeReinQr.renderQrSvg(state.pairingSession.qrUri);
     const mins = Math.floor(remSec / 60);
     const secs = String(remSec % 60).padStart(2, '0');
     box.innerHTML = `<div class="qr-stage">
       <div>${svg}</div>
       <div><span class="pill jade">Expires in ${mins}:${secs}</span></div>
-      <div class="muted" style="text-align:center;">Open FreeRein on your phone and scan this code.</div>
+      <div class="muted" style="text-align:center;">${state.pairingSession.pendingApprovals
+        ? 'A phone just scanned this code. Compare the 6-digit number below and approve it.'
+        : 'Open FreeRein on your phone and scan this code. One code = one phone; click <strong>New QR</strong> for the next phone.'}</div>
     </div>`;
   }
 
@@ -987,6 +1025,7 @@
     document.getElementById('qrBox').innerHTML = '';
     document.getElementById('copyPairingBtn').style.display = 'none';
     document.getElementById('cancelPairingBtn').style.display = 'none';
+    document.getElementById('startPairingBtn').textContent = 'Show Pairing QR';
     showToast('Pairing window cancelled');
   }
 

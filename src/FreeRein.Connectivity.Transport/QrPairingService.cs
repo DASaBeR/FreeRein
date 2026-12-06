@@ -101,6 +101,19 @@ public sealed class QrPairingService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Returns the id and expiry of the currently open pairing window, or <see langword="null"/> when none is open
+    /// (never opened, expired, cancelled, or consumed by a successful pairing). Never exposes the secret.
+    /// </summary>
+    public (string SessionId, DateTimeOffset ExpiresAt)? GetActiveSessionInfo()
+    {
+        lock (gate)
+        {
+            CleanupExpiredLocked();
+            return activeSession is null ? null : (activeSession.SessionId, activeSession.ExpiresAt);
+        }
+    }
+
     /// <summary>Opens a new QR pairing window. Throws <see cref="InvalidOperationException"/> if one is already open.</summary>
     public ActivePairingSession BeginSession(
         IReadOnlyList<string>? lanEndpoints = null,
