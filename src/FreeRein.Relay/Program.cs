@@ -32,7 +32,8 @@ if (RelayAdminCli.IsAdminCommand(args))
         cliRegistry,
         Console.Out,
         Console.Error,
-        cliOptions.Admin.Bind).ConfigureAwait(false);
+        cliOptions.Admin.Bind,
+        defaultPublicUrl: cliOptions.PublicUrl).ConfigureAwait(false);
     Environment.ExitCode = exitCode;
     return;
 }

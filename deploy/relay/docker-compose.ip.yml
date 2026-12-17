@@ -1,0 +1,10 @@
+# IP mode: no domain needed. Caddy serves the self-signed certificate that install.sh generated in ./certs;
+# the FreeRein apps trust it through the SPKI pin carried in the enrollment link. Browsers will not accept it,
+# so the web client (Phase 11) needs domain mode. Selected by COMPOSE_FILE in .env.
+services:
+  caddy:
+    ports:
+      - "${FREEREIN_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile.ip:/etc/caddy/Caddyfile:ro
+      - ./certs:/certs:ro

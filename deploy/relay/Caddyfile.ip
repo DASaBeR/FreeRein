@@ -1,0 +1,11 @@
+# IP mode (see docker-compose.ip.yml). Clients connecting by IP send no SNI, so the site is a catch-all on :443
+# and default_sni tells Caddy which certificate to present.
+{
+	auto_https disable_redirects
+	default_sni freerein-relay
+}
+
+:443 {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy relay:8080
+}

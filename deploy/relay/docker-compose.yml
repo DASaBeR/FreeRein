@@ -5,7 +5,8 @@ services:
   relay:
     # Prefer a prebuilt image pinned by digest (never build .NET SDK images on a low-RAM VPS).
     # For local builds on a dev machine, build and transfer via 'docker save' / 'docker load', then run 'docker compose up -d --no-build'.
-    image: ${FREEREIN_RELAY_IMAGE:-ghcr.io/zeroone/freerein-relay:latest}
+    # install.sh writes the digest from the release's relay-image.txt; there is deliberately no default.
+    image: ${FREEREIN_RELAY_IMAGE:?Set FREEREIN_RELAY_IMAGE to a digest-pinned image, see deploy/relay/README.md}
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -38,16 +39,12 @@ services:
   caddy:
     image: caddy:2
     restart: unless-stopped
+    # Published ports and the Caddyfile come from the mode file named in COMPOSE_FILE (.env):
+    # docker-compose.domain.yml (Let's Encrypt, ports 80+443) or docker-compose.ip.yml (self-signed, one HTTPS port).
     # Note: Docker-published ports bypass ufw (Docker writes its own iptables rules).
-    ports:
-      - "80:80"
-      - "443:443"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
-    environment:
-      - RELAY_DOMAIN=${RELAY_DOMAIN}
     depends_on:
       relay:
         condition: service_healthy

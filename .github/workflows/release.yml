@@ -81,6 +81,103 @@ jobs:
           name: relay-linux-x64
           path: FreeRein.Relay-linux-x64.tar.gz
 
+  relay-image:
+    name: Publish Relay image (GHCR, amd64 + arm64) & deploy bundle
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.ref.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine image name and tag
+        id: name
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then TAG="${{ github.event.inputs.tag }}"; else TAG="${GITHUB_REF_NAME}"; fi
+          OWNER="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "repo=ghcr.io/${OWNER}/freerein-relay" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & push (the SDK stage runs natively; only the runtime layer is per-arch)
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/relay/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ${{ steps.name.outputs.repo }}:${{ steps.name.outputs.tag }}
+
+      - name: Write relay-image.txt (digest-pinned reference used by install.sh)
+        id: ref
+        run: |
+          IMAGE="${{ steps.name.outputs.repo }}@${{ steps.push.outputs.digest }}"
+          printf '%s' "$IMAGE" | grep -Eq '@sha256:[0-9a-f]{64}$' || { echo "bad digest: $IMAGE"; exit 1; }
+          echo "$IMAGE" > relay-image.txt
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "Relay image: \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build deploy bundle (compose files + installer + pinned image)
+        run: |
+          mkdir -p bundle
+          cp deploy/relay/docker-compose.yml deploy/relay/docker-compose.domain.yml deploy/relay/docker-compose.ip.yml \
+             deploy/relay/Caddyfile deploy/relay/Caddyfile.ip deploy/relay/.env.example deploy/relay/install.sh \
+             relay-image.txt bundle/
+          tar -C bundle -czf freerein-relay-deploy.tar.gz .
+          cp deploy/relay/install.sh install.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relay-deploy
+          path: |
+            freerein-relay-deploy.tar.gz
+            install.sh
+            relay-image.txt
+          if-no-files-found: error
+
+  relay-image-smoke:
+    name: Smoke-test pushed Relay image on ${{ matrix.runner }}
+    needs: relay-image
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull by digest, start on a fresh named volume, run healthcheck and setup
+        run: |
+          IMAGE="${{ needs.relay-image.outputs.image }}"
+          docker volume create relay-smoke
+          docker run -d --name relay-smoke --read-only --tmpfs /tmp --cap-drop ALL \
+            -e FREEREIN_RELAY__PublicUrl=wss://relay.ci.local/ws -v relay-smoke:/data "$IMAGE"
+          trap 'docker logs relay-smoke | tail -n 40; docker rm -f relay-smoke' EXIT
+          for i in $(seq 1 30); do
+            docker exec relay-smoke dotnet FreeRein.Relay.dll healthcheck && break
+            sleep 2
+          done
+          docker exec relay-smoke dotnet FreeRein.Relay.dll healthcheck --print-body | grep -q '"dbWritable":true'
+          docker exec relay-smoke dotnet FreeRein.Relay.dll setup --no-qr | grep -q '^freerein+server://'
+
   android-apk:
     name: Test TS Core & Build Android APK (arm64-v8a)
     runs-on: ubuntu-latest
@@ -124,7 +221,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [companion-windows, relay-linux, android-apk]
+    needs: [companion-windows, relay-linux, relay-image, relay-image-smoke, android-apk]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -162,5 +259,8 @@ jobs:
           name: "FreeRein ${{ steps.meta.outputs.tag }}"
           prerelease: ${{ steps.meta.outputs.prerelease }}
           generate_release_notes: true
+          body: |
+            **Self-hosted Relay (one command):** `curl -fsSL https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.tag }}/install.sh | sudo sh`
+            Relay image (digest-pinned): `${{ needs.relay-image.outputs.image }}`
           files: release-artifacts/*
 
