@@ -567,9 +567,10 @@ export default function App() {
                   </View>
 
                   <View style={styles.card}>
-                    <Text style={styles.cardTitle}>Self-Hosted Relay (Optional)</Text>
+                    <Text style={styles.cardTitle}>Your Server (Advanced)</Text>
                     <Text style={styles.muted}>
-                      Only needed if you host your own Relay container for away-from-home cellular access.
+                      Usually filled in for you: when your computer is connected to your FreeRein server, scanning its
+                      pairing QR sets this up, so you can use FreeRein on mobile data. Edit only if your server moved.
                     </Text>
                     <TextInput
                       style={styles.input}

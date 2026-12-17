@@ -15,7 +15,9 @@ The installer asks two questions (domain or IP, and the port), then:
 1. checks for Docker and **asks before installing it**;
 2. downloads the release bundle and pins the Relay image **by digest** (it never builds anything on your server);
 3. sets up HTTPS, starts the Relay, and checks that it is healthy;
-4. prints a one-time **enrollment link** and QR code. In the FreeRein Companion on your PC, open **Connect to server** and paste it.
+4. prints a one-time **enrollment link** and QR code. In the FreeRein Companion on your PC, open **Devices & Pairing → Connect to Server** and paste it.
+
+After that, pair phones as usual with the Companion's pairing QR. The QR now also carries your server, so a phone on mobile data or another Wi-Fi pairs through it. Phones never need the enrollment link: each QR holds its own single-use code for the phone.
 
 Non-interactive (scripts, cloud-init):
 

@@ -76,6 +76,7 @@ export {
   encodeBase64Url,
   encodePairStatementCanonical,
   encodePairingMessage3Payload,
+  isValidSpkiPin,
   parsePairingUri,
   signPairStatement,
   verifyPairStatement,
@@ -123,6 +124,18 @@ export {
   type RelayClientStatus,
   type RelayPresenceUpdate,
 } from './relay-client';
+export {
+  RelayPairingError,
+  connectRelayWithOptionalEnroll,
+  describeRelayFailure,
+  pairThroughRelay,
+  registerWithRelayAfterLocalPairing,
+  submitPairGrant,
+  type RelayFailure,
+  type RelayFailureCode,
+  type RelayPairingOptions,
+  type RelayPairingOutcome,
+} from './relay-pairing';
 export {
   SecureChannelClient,
   pairMobileWithQr,

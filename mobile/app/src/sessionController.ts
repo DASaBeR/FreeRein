@@ -10,6 +10,7 @@ import {
   PeerEndpointBook,
   QuestionTabsStore,
   RelayAuthClient,
+  RelayPairingError,
   ResumeCursorTracker,
   SecureChannelClient,
   StreamCreditGrantor,
@@ -27,11 +28,14 @@ import {
   diagnosticMessage,
   encodeBase64Url,
   fromProtocolError,
+  isValidSpkiPin,
   pairMobileWithQr,
+  pairThroughRelay,
   parseBridgePayload,
   parseErrorCode,
   parseManualEndpoint,
   parsePairingUri,
+  registerWithRelayAfterLocalPairing,
   wrapDirectSocket,
   type ActionableNotification,
   type AgentActivityEvent,
@@ -50,6 +54,7 @@ import {
   type HumanConnectionStatus,
   type InnerMessage,
   type MobileDeviceIdentity,
+  type MobilePairingResult,
   type NoiseCrypto,
   type NonVpnNetworkMonitor,
   type NotificationPreferences,
@@ -140,6 +145,16 @@ export interface SessionSnapshot {
 }
 
 const PAIRED_PC_KEY = 'paired_pc_v1';
+
+/** Host part of a `wss://host[:port]/path` URL (IPv6 kept in brackets), used to key certificate pins. */
+function relayHost(url: string): string {
+  const rest = url.replace(/^wss?:\/\//i, '');
+  if (rest.startsWith('[')) {
+    const close = rest.indexOf(']');
+    return close > 0 ? rest.slice(0, close + 1) : '';
+  }
+  return rest.split(/[/:?#]/)[0] ?? '';
+}
 const SETTINGS_KEY = 'settings_v1';
 
 interface StoredSettings {
@@ -307,6 +322,7 @@ export class MobileSessionController {
     const saved = await loadKeystoreJson<StoredPairedPc>(PAIRED_PC_KEY);
     if (saved) {
       this.pairedPc = saved;
+      this.applyPins();
       this.endpointBook.setEndpoints(saved.pcDeviceId, saved.endpoints);
       this.setupNetworkController(saved.pcDeviceId);
       this.statusMessage = 'Ready to connect to your computer';
@@ -454,96 +470,141 @@ export class MobileSessionController {
         return false;
       }
 
-      const candidateUrls: string[] = [];
+      const qr = parsed.value;
+      qr.psk.fill(0); // pairMobileWithQr / pairThroughRelay parse the URI again; keep no extra copy of the secret.
+      const relayUrl = overrideEndpointUrl ? undefined : qr.relayUrl;
+      const relayPin = qr.relaySpkiPin && isValidSpkiPin(qr.relaySpkiPin) ? qr.relaySpkiPin : undefined;
+      if (relayUrl && relayPin) {
+        // IP-mode servers use a self-signed certificate: trust exactly the key the PC put in the QR.
+        this.applyPins({url: relayUrl, pin: relayPin});
+      }
+
+      const lanUrls: string[] = [];
       if (overrideEndpointUrl) {
-        candidateUrls.push(overrideEndpointUrl);
+        lanUrls.push(overrideEndpointUrl);
       } else {
-        for (const lan of parsed.value.lanEndpoints) {
+        for (const lan of qr.lanEndpoints) {
           const ep = parseManualEndpoint(lan, 'lan');
-          if (ep.ok) candidateUrls.push(ep.value.url);
-        }
-        if (parsed.value.relayUrl) {
-          candidateUrls.push(parsed.value.relayUrl);
+          if (ep.ok) lanUrls.push(ep.value.url);
         }
       }
 
-      if (candidateUrls.length === 0) {
+      if (lanUrls.length === 0 && !relayUrl) {
         this.connecting = false;
         this.statusMessage = 'No reachable network address was found in that pairing code.';
         this.emit();
         return false;
       }
 
+      const confirmSas = (sasCode: string, pcDeviceId: string, pcFingerprint: string): Promise<boolean> => {
+        console.log(`FREEREIN_E2E ${JSON.stringify({event: 'sas_ready', sasCode, pcDeviceId})}`);
+        return new Promise<boolean>(resolve => {
+          this.pendingSas = {
+            sasCode,
+            pcDeviceId,
+            pcFingerprint,
+            resolve: approved => {
+              this.pendingSas = null;
+              this.emit();
+              resolve(approved);
+            },
+          };
+          this.statusMessage = `Confirm 6-digit code ${sasCode} on your computer`;
+          this.emit();
+        });
+      };
+
+      // 1. Same network: talk to the PC directly.
       let lastPairErr: unknown = null;
-      let targetUrl = candidateUrls[0]!;
-      let result: Awaited<ReturnType<typeof pairMobileWithQr>> | null = null;
-      for (const candidate of candidateUrls) {
+      let result: MobilePairingResult | null = null;
+      let viaRelay = false;
+      for (const candidate of lanUrls) {
         try {
           const ws = await this.socketFactory(candidate);
           const transport: FrameTransport = wrapDirectSocket(ws, 'lan');
-          targetUrl = candidate;
-          result = await pairMobileWithQr(
-            transport,
-            this.identity,
-            'FreeRein Android',
-            'android',
-            qrUri,
-            async (sasCode, pcDeviceId, pcFingerprint) => {
-              console.log(`FREEREIN_E2E ${JSON.stringify({event: 'sas_ready', sasCode, pcDeviceId})}`);
-              return new Promise<boolean>(resolve => {
-                this.pendingSas = {
-                  sasCode,
-                  pcDeviceId,
-                  pcFingerprint,
-                  resolve: approved => {
-                    this.pendingSas = null;
-                    this.emit();
-                    resolve(approved);
-                  },
-                };
-                this.statusMessage = `Confirm 6-digit code ${sasCode} on your computer`;
-                this.emit();
-              });
-            },
-            {mode: 'direct', crypto: this.crypto},
-          );
+          result = await pairMobileWithQr(transport, this.identity, 'FreeRein Android', 'android', qrUri, confirmSas, {
+            mode: 'direct',
+            crypto: this.crypto,
+          });
           break;
         } catch (candidateErr) {
           lastPairErr = candidateErr;
+          if (candidateErr instanceof Error && candidateErr.message.includes('rejected SAS')) {
+            throw candidateErr;
+          }
         }
+      }
+
+      // 2. Anywhere else: through the user's own server (remote access plan 10B).
+      if (!result && relayUrl) {
+        this.statusMessage = 'Connecting through your server…';
+        this.emit();
+        const outcome = await pairThroughRelay(this.identity, this.socketFactory, qrUri, confirmSas, {
+          deviceName: 'FreeRein Android',
+          platform: 'android',
+          crypto: this.crypto,
+        });
+        result = outcome.result;
+        viaRelay = true;
+        // The pairing channel is addressed to a short-lived rendezvous; the session continues over Noise_KK below.
+        await outcome.result.channel.close().catch(() => {});
+        await outcome.relay.close().catch(() => {});
       }
 
       if (!result) {
         throw lastPairErr ?? new Error('Unable to reach your computer on any pairing address');
       }
 
-      const endpoints: ConnectionEndpoint[] = candidateUrls.map(url => ({
-        kind: url.startsWith('wss://') ? 'relay' : 'lan',
-        url,
-      }));
+      const endpoints: ConnectionEndpoint[] = lanUrls.map(url => ({kind: 'lan', url}));
+      if (relayUrl) {
+        endpoints.push({kind: 'relay', url: relayUrl});
+      }
       const stored: StoredPairedPc = {
         pcDeviceId: result.pcDeviceId,
         pcFingerprint: result.pcFingerprint,
         pcStaticPublicKeyB64: encodeBase64Url(result.pcStaticPublicKey),
         pcSigningPublicKeyB64: encodeBase64Url(result.pcSigningPublicKey),
         endpoints,
+        ...(relayUrl ? {relayUrl} : {}),
+        ...(relayUrl && relayPin ? {relaySpkiPin: relayPin} : {}),
         pairedAtIso: new Date().toISOString(),
       };
       this.pairedPc = stored;
       this.endpointBook.setEndpoints(stored.pcDeviceId, endpoints);
       this.setupNetworkController(stored.pcDeviceId);
       await saveKeystoreJson(PAIRED_PC_KEY, stored);
+      if (relayUrl) {
+        // Show the server in Settings (the manual card is now only an advanced fallback).
+        this.relayUrl = relayUrl;
+        this.relaySpkiPin = relayPin ?? '';
+        this.applyPins();
+        await this.saveSettings();
+      }
+      this.pairingSucceededBanner = true;
+      console.log(`FREEREIN_E2E ${JSON.stringify({event: 'paired', pcDeviceId: stored.pcDeviceId, via: viaRelay ? 'relay' : 'lan'})}`);
+
+      if (viaRelay) {
+        this.connecting = false;
+        this.statusMessage = 'Paired! Connecting through your server…';
+        this.emit();
+        return await this.connectPairedPc(relayUrl);
+      }
+
+      if (relayUrl) {
+        // Paired on the local network: also join the PC's server now, so this phone can reach it from anywhere later.
+        void registerWithRelayAfterLocalPairing(this.identity, this.socketFactory, relayUrl, qr.relayInvite, result).then(ok => {
+          console.log(`FREEREIN_E2E ${JSON.stringify({event: 'relay_registered', ok})}`);
+        });
+      }
 
       this.channel = result.channel;
       this.connecting = false;
       this.reconnecting = false;
       this.activeEndpointKind = 'lan';
       this.activeModeLabel = 'Local Wi-Fi';
-      this.pairingSucceededBanner = true;
       this.lastDiagnostic = null;
       this.networkController?.onConnected('lan', Date.now());
       this.statusMessage = 'Paired and connected securely!';
-      console.log(`FREEREIN_E2E ${JSON.stringify({event: 'paired', pcDeviceId: stored.pcDeviceId})}`);
       this.emit();
       void this.runReceiveLoop(result.channel);
       void this.syncWorkspaceCatalog();
@@ -552,11 +613,18 @@ export class MobileSessionController {
       this.connecting = false;
       this.pendingSas = null;
       const errText = err instanceof Error ? err.message : String(err);
-      this.lastDiagnostic = diagnoseConnectionFailure({
-        endpointKind: 'lan',
-        outcome: errText.toLowerCase().includes('timeout') ? 'timeout' : 'refused',
-        mdnsDiscovered: this.discoveredHosts.length > 0,
-      });
+      if (err instanceof RelayPairingError) {
+        this.lastDiagnostic = {
+          code: err.failure.code === 'unreachable' ? DiagnosticCode.RelayUnreachable : DiagnosticCode.AuthFailed,
+          message: `${err.failure.message} ${err.failure.hint}`,
+        };
+      } else {
+        this.lastDiagnostic = diagnoseConnectionFailure({
+          endpointKind: 'lan',
+          outcome: errText.toLowerCase().includes('timeout') ? 'timeout' : 'refused',
+          mdnsDiscovered: this.discoveredHosts.length > 0,
+        });
+      }
       this.statusMessage = this.lastDiagnostic.message;
       console.log(`FREEREIN_E2E ${JSON.stringify({event: 'pair_error', error: errText})}`);
       this.emit();
@@ -588,7 +656,7 @@ export class MobileSessionController {
 
     const candidateMap = new Map<string, ConnectionEndpoint>();
     if (explicitUrl) {
-      candidateMap.set(explicitUrl, {kind: 'lan', url: explicitUrl});
+      candidateMap.set(explicitUrl, this.pairedPc.endpoints.find(e => e.url === explicitUrl) ?? {kind: 'lan', url: explicitUrl});
     } else {
       for (const ep of this.pairedPc.endpoints) {
         candidateMap.set(ep.url, ep);
@@ -1319,13 +1387,17 @@ export class MobileSessionController {
     this.consoleLines = [...this.consoleLines.slice(-199), line];
   }
 
-  private applyPins(): void {
-    if (this.relayUrl && this.relaySpkiPin) {
-      const host = this.relayUrl.replace(/^wss?:\/\//, '').split(/[/:]/)[0] ?? '';
-      if (host) {
-        setRelaySpkiPins({[host]: this.relaySpkiPin});
-      }
-    }
+  private applyPins(extra?: {url: string; pin: string}): void {
+    const pins: Record<string, string> = {};
+    const add = (url: string | undefined, pin: string | undefined) => {
+      if (!url || !pin) return;
+      const host = relayHost(url);
+      if (host) pins[host] = pin;
+    };
+    add(this.pairedPc?.relayUrl, this.pairedPc?.relaySpkiPin);
+    add(this.relayUrl, this.relaySpkiPin);
+    add(extra?.url, extra?.pin);
+    setRelaySpkiPins(pins);
   }
 
   private async saveSettings(): Promise<void> {

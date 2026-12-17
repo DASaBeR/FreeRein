@@ -1,6 +1,6 @@
 # FreeRein Remote Access Plan (Phases 10–12)
 
-> Status: **10A implemented**, **10B-1 (PC side) implemented** (2026-12-17); 10B-2 (phone side) next. Written 2026-12-17. Follows [product-delivery-plan.md](product-delivery-plan.md) (Phases 7–9, done; v0.2.0-beta.1).
+> Status: **10A** and **10B** (PC side 10B-1, phone side 10B-2) **implemented** (2026-12-17). Open: on-device cellular test, then Phase 11. Written 2026-12-17. Follows [product-delivery-plan.md](product-delivery-plan.md) (Phases 7–9, done; v0.2.0-beta.1).
 
 ## Goal
 
@@ -165,6 +165,31 @@ Not verified:
   - Save the relay URL and pin per paired PC. The manual relay card stays as an advanced fallback.
 - **Open:** the on-device test (Redmi 9T on cellular, Wi-Fi off) against a real installed Relay.
 
+### 10B-2 result (2026-12-17, phone side)
+
+- **`@freerein/connectivity`:**
+  - `parsePairingUri` accepts `rp`/`ri` with the same rules as .NET: only with relay+rv, `sha256/<44 base64>` pin, 32-byte invite.
+  - New exports: `isValidSpkiPin` and the new `relay-pairing.ts` module:
+    - `connectRelayWithOptionalEnroll` tries a plain authenticated connect first, so the invite is never spent by an enrolled phone, then enrolls with `ri`.
+    - `pairThroughRelay` runs XXpsk3 in Relay mode to `rv`, then a ping barrier (the PC has saved the pair), then submits the grant itself. `grant.create` is an upsert, so it is idempotent with the PC's submission and removes the race before KK.
+    - `registerWithRelayAfterLocalPairing`: after a LAN pairing whose QR offered the Relay, enroll and submit the grant, best effort.
+    - `submitPairGrant` and `describeRelayFailure`, which gives a message plus hint for certificate, invite_rejected, auth_failed and unreachable. It also reads the refusal code when the close wins the race against the error reply.
+- **Android app (`sessionController.ts`):**
+  - Pairing tries LAN endpoints first, then the PC's server.
+  - Via the server, it closes the rendezvous-bound pairing channel and reconnects with `Noise_KK` addressed to the PC through the Relay.
+  - Via LAN, if the QR offered the server, it registers with it in the background.
+  - The server URL and pin are stored with the paired PC and in settings. All known pins are pushed to the native TrustManager (it replaces the whole set). The pin from a scanned QR is applied before connecting.
+  - `connectPairedPc(url)` keeps the stored endpoint kind.
+  - The manual card is now "Your Server (Advanced)".
+- **Verification:**
+  - TS 131/131 (+10 in `relay-pairing.test.ts`, with an in-memory fake Relay and fake PC that enforce single-use invites, rendezvous binding, grant signatures and grant-based routing).
+  - Typecheck of the package and the app; `npm audit` clean for both.
+  - TS mutants 4/4 killed (rp/ri without relay, pin format, enroll-before-plain-connect, grant signature order). The ping-barrier mutant survives in TS because the fake PC has no save race; the real race is covered by the .NET end-to-end test.
+- **Not verified (open):**
+  - The app on a device: Redmi 9T on cellular with Wi-Fi off, against a real installed Relay in both domain and IP mode. Steps: scan → SAS → session control → revoke.
+  - The cross-language path is covered only by shared formats and the .NET end-to-end test, not by a TS phone talking to the .NET Relay.
+- **Release:** still on hold until the on-device test passes. The 10A items above (arm64 hardware, real Let's Encrypt, first CI/release run) are also open.
+
 ## Progress log
 
 | Date | Section | Result |
@@ -172,3 +197,4 @@ Not verified:
 | 2026-12-17 | Plan | Written; decisions D10-1…D10-4 by the user. |
 | 2026-12-17 | 10A | Implemented (see "10A result"). .NET 318/318, installer e2e 30/30, ShellCheck clean. Fixed the pre-existing `/data` volume-ownership crash. Open: arm64 on hardware, real LE, first CI/release run. Phone not needed. |
 | 2026-12-17 | 10B-1 | PC side implemented (see "10B-1 result"). .NET 340/340, 6/6 security mutants killed. |
+| 2026-12-17 | 10B-2 | Phone side implemented (see "10B-2 result"). TS 131/131, app typecheck, audits clean. Open: on-device cellular test against a real Relay. |
