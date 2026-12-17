@@ -167,7 +167,7 @@ On the same Wi-Fi the phone talks straight to the PC. To reach your PC from mobi
 curl -fsSL https://github.com/DASaBeR/FreeRein/releases/latest/download/install.sh | sudo sh
 ```
 
-It prints a one-time enrollment link for your PC (details: [deploy/relay/README.md](deploy/relay/README.md)). Pasting that link into the Companion (**Connect to server**) arrives with the next update. Until then, start the Companion with the environment variable `FREEREIN_COMPANION__RelayUrl=wss://your-relay.example/ws` (domain mode) and pair again. Already using **Tailscale** or **WireGuard**? Phone and PC can connect across that tunnel with no Relay.
+It prints a one-time enrollment link for your PC (details: [deploy/relay/README.md](deploy/relay/README.md)). In the Companion dashboard open **Devices & Pairing → Connect to Server** and paste it. From then on every pairing QR also works from mobile data or another Wi-Fi: the phone joins your server using a one-time code inside the QR, and you still compare the 6-digit code. The server only forwards encrypted traffic. Phones paired before connecting the server need to pair once more to be reachable through it. Already using **Tailscale** or **WireGuard**? Phone and PC can connect across that tunnel with no Relay.
 
 ### Troubleshooting
 

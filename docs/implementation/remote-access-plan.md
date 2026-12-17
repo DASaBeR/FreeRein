@@ -1,6 +1,6 @@
 # FreeRein Remote Access Plan (Phases 10–12)
 
-> Status: **10A implemented** (2026-12-17); 10B next. Written 2026-12-17. Follows [product-delivery-plan.md](product-delivery-plan.md) (Phases 7–9, done; v0.2.0-beta.1).
+> Status: **10A implemented**, **10B-1 (PC side) implemented** (2026-12-17); 10B-2 (phone side) next. Written 2026-12-17. Follows [product-delivery-plan.md](product-delivery-plan.md) (Phases 7–9, done; v0.2.0-beta.1).
 
 ## Goal
 
@@ -110,9 +110,65 @@ Not verified:
   2. Where are the relay URL and pin persisted (DPAPI pair store, or a separate file)?
   3. TTL and rate limits for PC-minted phone invites.
 
+### 10B decisions (user, 2026-12-17)
+
+- **D10B-1 Who may mint phone invites:** only devices enrolled with an operator-issued invite (`setup` / admin CLI), i.e. the user's PCs. A phone enrolled with a PC-minted invite can never mint one. Invites are single use, at most 5 minutes, at most 10 per hour per PC.
+- **D10B-2 Delivery:** two commits. 10B-1 is the PC side, tested end to end in .NET with a simulated phone through a real Relay. 10B-2 is the TS package and Android app.
+
+### 10B-1 result (2026-12-17, PC side)
+
+- **Relay:**
+  - New control message `invite.create` → `invite.ok {invite, exp}` to the sender only.
+  - Schema migration, idempotent via `pragma_table_info`:
+    - `invites.created_by` (NULL means operator-issued).
+    - `devices.can_invite`. Existing devices default to 1, because all pre-10B devices were operator-enrolled. Phones enrolled with a device invite get 0.
+  - Limits are enforced in `RelayRegistry.CreateDeviceInviteAsync` inside one transaction: TTL clamped to 5 min, 10/hour per creator. A refusal is `NotAuthorized` (routing-denial metric); the rate limit is `RateLimited` (rate-limit metric).
+- **.NET SPKI pinning:** `RelayClientOptions.SpkiPin` + `RelayCertificatePinning.IsTrusted`.
+  - System trust is checked first.
+  - Otherwise the leaf SPKI pin (`sha256/…`, constant-time compare) is accepted only for a present certificate within its validity period.
+  - With no pin, an untrusted certificate is rejected.
+- **Pairing QR:** two new optional fields, both allowed only with `relay`+`rv`:
+  - `rp`: the relay SPKI pin.
+  - `ri`: a one-time phone invite, redacted in `ToString`.
+- **Companion:**
+  - `CompanionRelayHub` keeps one authenticated Relay connection with 1 s→60 s backoff.
+  - It demultiplexes frames by `Src` into one `RelayPeerConnection` per phone (a new handshake on a new channel supersedes the old one) and hands each to `CompanionSessionHost` in Relay mode (`ListenerConnectionContext.Mode`).
+  - When showing a QR it opens the rendezvous and mints the phone invite, and falls back to LAN-only if that fails.
+  - After a pairing in Relay mode it creates the dual-signed grant (`CompanionSessionHost.PairingCompleted`). Revoking a phone also revokes the grant.
+  - The server is saved in `relay.json` (URL, pin, date; no secrets: the PC authenticates with its device key). The old `FREEREIN_COMPANION__RelayUrl` is used only when nothing is saved.
+- **Dashboard:**
+  - **Devices & Pairing → Connect to Server** card: paste the link, then see status, problem and hint, plus a Disconnect button.
+  - The QR is labelled "Works from anywhere" or "Same network only".
+  - API: `GET /api/relay`, `POST /api/relay/connect`, `POST /api/relay/forget` (loopback-only like the rest).
+- **Hints** (`CompanionRelayHub.Describe`): certificate/pin mismatch, invite used/expired, auth/clock skew, protocol/version, unreachable, rate limited, connection lost.
+- **Fixed pre-existing bugs:**
+  - The Companion never actually connected to a configured Relay (Mode C was dead on the PC side).
+  - `/api/pairing/start` threw when a Relay URL was set (missing `rv`).
+- **Verification:**
+  - .NET **340/340** (was 318). New tests: `DeviceInviteTests` (9), `RelayCertificatePinningTests` (5, including a real TLS server with a pinned self-signed certificate), `PairingUriRelayFieldsTests` (4) and `RelayRemotePairingTests` (4).
+  - The end-to-end test runs the Companion hub plus a real in-process Relay. A simulated phone enrolls with the QR's `ri`, pairs through the rendezvous with matching SAS, and gets its grant. The QR invite is single use. The phone reconnects with KK through the Relay (ping/pong), and a revoke removes the grant. A restart reuses the saved server, Forget removes it, and bad or used links give hints.
+  - Mutants: 6/6 killed (can_invite check, rate limit, phone can_invite, cert validity, pin compare, grant creation).
+  - 0 warnings; no vulnerable packages.
+- **Not verified:** a real IP-mode Relay from the installer with a real Companion (the TLS pinning test uses a local Kestrel server), and the dashboard card in a browser (`node --check` only).
+
+### 10B-1 → 10B-2 handoff (phone side)
+
+- **Current app behaviour:** it treats a `wss://` relay URL in the QR like a LAN socket, never enrolls, and ignores `rv`.
+- **Needed:**
+  - TS `parsePairingUri` must accept `rp`/`ri`, with the same rules as .NET: only with relay+rv, a valid pin and a 32-byte invite.
+  - Pairing through the Relay:
+    1. Set the pin from `rp`.
+    2. Connect to the Relay. If the device is not enrolled yet, enroll with `ri`: an already-enrolled phone must try a plain authenticated connect first, because enrolling twice fails.
+    3. Run XXpsk3 in Relay mode with dst=`rv`.
+    4. After pairing, close the channel and reconnect with KK (dst = PC device id). The rendezvous expires after at most 120 s, and the PC creates the grant right after pairing.
+  - After a **LAN** pairing whose QR also had relay+`ri`: the phone enrolls with `ri` and submits `grant.create` itself, since it holds both signed statements. The phone is then reachable through the Relay later.
+  - Save the relay URL and pin per paired PC. The manual relay card stays as an advanced fallback.
+- **Open:** the on-device test (Redmi 9T on cellular, Wi-Fi off) against a real installed Relay.
+
 ## Progress log
 
 | Date | Section | Result |
 |------|---------|--------|
 | 2026-12-17 | Plan | Written; decisions D10-1…D10-4 by the user. |
 | 2026-12-17 | 10A | Implemented (see "10A result"). .NET 318/318, installer e2e 30/30, ShellCheck clean. Fixed the pre-existing `/data` volume-ownership crash. Open: arm64 on hardware, real LE, first CI/release run. Phone not needed. |
+| 2026-12-17 | 10B-1 | PC side implemented (see "10B-1 result"). .NET 340/340, 6/6 security mutants killed. |

@@ -119,7 +119,9 @@ public sealed class QrPairingService : IDisposable
         IReadOnlyList<string>? lanEndpoints = null,
         string? relayUrl = null,
         string? rendezvousId = null,
-        TimeSpan? ttl = null)
+        TimeSpan? ttl = null,
+        string? relaySpkiPin = null,
+        string? relayInvite = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
 
@@ -153,7 +155,9 @@ public sealed class QrPairingService : IDisposable
                 expUnix,
                 lanEndpoints,
                 relayUrl,
-                rendezvousId);
+                rendezvousId,
+                relaySpkiPin,
+                relayInvite);
             qrUri = PairingUri.Encode(qrPayload);
         }
         catch
@@ -201,11 +205,13 @@ public sealed class QrPairingService : IDisposable
         Frame? initialHandshakeFrame,
         Func<SasConfirmationRequest, CancellationToken, ValueTask<bool>> confirmSasAsync,
         Action? onNoiseHandshakeAuthenticated = null,
+        NoiseMode? modeOverride = null,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(confirmSasAsync);
+        NoiseMode effectiveMode = modeOverride ?? mode;
 
         SessionState? session;
         byte[]? pskCopy = null;
@@ -256,7 +262,7 @@ public sealed class QrPairingService : IDisposable
                         Pattern = NoisePattern.XXpsk3,
                         Initiator = false,
                         LocalRole = PeerRole.Pc,
-                        Mode = mode,
+                        Mode = effectiveMode,
                         LocalStatic = localIdentity.StaticKeyPair,
                         Psk = pskCopy,
                         InitialHandshakeFrame = initialHandshakeFrame,

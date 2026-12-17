@@ -13,6 +13,8 @@
     audit: [],
     pairingSession: null, // { sessionId, qrUri, expiresAt, lastPoll, polling, pendingApprovals }
     onboardingDismissed: false,
+    relay: null, // { state, relayUrl, pinned, connectedSince, activePhones, problem }
+    relayBusy: false,
   };
 
   function esc(str) {
@@ -90,7 +92,7 @@
   }
 
   async function refreshAll() {
-    const [diagR, pairsR, polR, projR, bridgeSessR, bridgeProvR, sasR, auditR] = await Promise.all([
+    const [diagR, pairsR, polR, projR, bridgeSessR, bridgeProvR, sasR, auditR, relayR] = await Promise.all([
       fetchJson('/api/diagnostics'),
       fetchJson('/api/pairs'),
       fetchJson('/api/policies'),
@@ -99,6 +101,7 @@
       fetchJson('/api/bridge/providers'),
       fetchJson('/api/pairing/sas'),
       fetchJson('/api/audit?limit=80'),
+      fetchJson('/api/relay'),
     ]);
 
     if (diagR.ok) state.diag = diagR.data;
@@ -109,11 +112,13 @@
     if (bridgeProvR.ok) state.bridgeProviders = bridgeProvR.data || [];
     if (sasR.ok) state.sasList = sasR.data || [];
     if (auditR.ok) state.audit = auditR.data || [];
+    if (relayR.ok) state.relay = relayR.data;
 
     renderTopBar();
     renderOnboarding();
     renderBridgedSessions();
     renderDevicesAndPolicy();
+    renderRelay();
     renderProjectsAndProviders();
     renderConnectivity();
     renderAudit();
@@ -419,6 +424,7 @@
       expiresAt: new Date(res.data.expiresAt).getTime(),
       lastPoll: 0,
       polling: false,
+      viaServer: !!res.data.viaServer,
     };
     document.getElementById('startPairingBtn').textContent = 'New QR';
     document.getElementById('copyPairingBtn').style.display = 'inline-flex';
@@ -473,11 +479,105 @@
     const secs = String(remSec % 60).padStart(2, '0');
     box.innerHTML = `<div class="qr-stage">
       <div>${svg}</div>
-      <div><span class="pill jade">Expires in ${mins}:${secs}</span></div>
+      <div><span class="pill jade">Expires in ${mins}:${secs}</span>${state.pairingSession.viaServer
+        ? ' <span class="pill info" title="Phones on another network can pair through your FreeRein server">Works from anywhere</span>'
+        : ' <span class="pill" title="Connect to a FreeRein server to pair from other networks">Same network only</span>'}</div>
       <div class="muted" style="text-align:center;">${state.pairingSession.pendingApprovals
         ? 'A phone just scanned this code. Compare the 6-digit number below and approve it.'
         : 'Open FreeRein on your phone and scan this code. Hold the phone about 20–30 cm away and keep this page at 100% zoom or larger. One code = one phone; click <strong>New QR</strong> for the next phone.'}</div>
     </div>`;
+  }
+
+  // ---- Connect to Server (self-hosted Relay) ----
+  const RELAY_STATE_LABEL = {
+    NotConfigured: ['Not connected', ''],
+    Connecting: ['Connecting…', 'warning'],
+    Connected: ['Connected', 'success'],
+    Disconnected: ['Offline', 'error'],
+  };
+
+  function renderRelay() {
+    const r = state.relay;
+    const pill = document.getElementById('relayStatePill');
+    const form = document.getElementById('relayConnectForm');
+    const details = document.getElementById('relayDetails');
+    if (!r || !pill || !form || !details) return;
+
+    const [label, cls] = RELAY_STATE_LABEL[r.state] || [r.state, ''];
+    pill.className = `pill ${cls}`;
+    pill.textContent = label;
+
+    const configured = r.state !== 'NotConfigured';
+    form.style.display = configured ? 'none' : '';
+    if (!configured) {
+      details.innerHTML = '';
+      return;
+    }
+
+    const since = r.connectedSince ? new Date(r.connectedSince).toLocaleString() : null;
+    const problem = r.problem
+      ? `<div class="q-feedback error" style="margin-top:10px;"><strong>${esc(r.problem.message)}</strong>${r.problem.hint ? `<br />${esc(r.problem.hint)}` : ''}</div>`
+      : '';
+    details.innerHTML = `
+      <div class="muted">Server: <span class="mono">${esc(r.relayUrl || '')}</span>${r.pinned ? ' · <span title="This server uses a self-signed certificate; FreeRein trusts only its exact key">certificate pinned</span>' : ''}</div>
+      ${since && r.state === 'Connected' ? `<div class="muted">Connected since ${esc(since)} · ${Number(r.activePhones || 0)} phone(s) online via server</div>` : ''}
+      ${problem}
+      <div class="btn-row" style="margin-top:10px;">
+        <button class="btn btn-ghost" onclick="forgetRelay()" ${state.relayBusy ? 'disabled' : ''}>Disconnect from server</button>
+      </div>`;
+  }
+
+  function setRelayFeedback(html) {
+    const el = document.getElementById('relayFeedback');
+    if (el) el.innerHTML = html;
+  }
+
+  async function connectRelay() {
+    if (state.relayBusy) return;
+    const input = document.getElementById('relayLinkInput');
+    const link = (input && input.value || '').trim();
+    if (!link) {
+      setRelayFeedback('<div class="q-feedback error">Paste the <code>freerein+server://</code> link that the server install printed.</div>');
+      return;
+    }
+    state.relayBusy = true;
+    const btn = document.getElementById('relayConnectBtn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Connecting…'; }
+    setRelayFeedback('');
+    try {
+      const res = await fetchJson('/api/relay/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ link }),
+      });
+      if (!res.ok) {
+        const d = res.data || {};
+        setRelayFeedback(`<div class="q-feedback error"><strong>${esc(d.error || 'Could not connect to the server.')}</strong>${d.hint ? `<br />${esc(d.hint)}` : ''}</div>`);
+        return;
+      }
+      if (input) input.value = '';
+      state.relay = res.data;
+      setRelayFeedback('<div class="q-feedback success">Connected. New pairing QR codes now work from any network.</div>');
+      showToast('Connected to your FreeRein server');
+    } finally {
+      state.relayBusy = false;
+      if (btn) { btn.disabled = false; btn.textContent = 'Connect'; }
+      renderRelay();
+    }
+  }
+
+  async function forgetRelay() {
+    if (state.relayBusy) return;
+    if (!window.confirm('Disconnect from this server? Phones on other networks will stop reaching this PC until you connect again with a new server link. Phones on your local network keep working.')) return;
+    state.relayBusy = true;
+    try {
+      const res = await fetchJson('/api/relay/forget', { method: 'POST' });
+      if (res.ok) state.relay = res.data;
+      setRelayFeedback(res.ok ? '' : '<div class="q-feedback error">Could not disconnect. Please try again.</div>');
+    } finally {
+      state.relayBusy = false;
+      renderRelay();
+    }
   }
 
   async function copyPairingLink() {
@@ -909,6 +1009,8 @@
     startPairing,
     copyPairingLink,
     cancelPairing,
+    connectRelay,
+    forgetRelay,
     resolveSas,
     editDevicePolicy,
     loadSelectedDevicePolicy,

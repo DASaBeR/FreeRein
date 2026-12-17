@@ -376,6 +376,10 @@ public sealed class AuthenticatedRelayRouter : IRelayConnectionRouter
                 await HandleGrantRevokeAsync(sender, doc.RootElement, ct).ConfigureAwait(false);
                 break;
 
+            case "invite.create":
+                await HandleInviteCreateAsync(sender, doc.RootElement, ct).ConfigureAwait(false);
+                break;
+
             default:
                 await SendControlErrorAsync(sender.Transport, ProtocolErrorCode.UnsupportedKind, ct).ConfigureAwait(false);
                 break;
@@ -507,6 +511,48 @@ public sealed class AuthenticatedRelayRouter : IRelayConnectionRouter
         await registry.CreateGrantAsync(devA, devB, deviceA.TenantId, ct).ConfigureAwait(false);
         string okJson = $"{{\"kind\":\"grant.ok\",\"a\":\"{devA}\",\"b\":\"{devB}\"}}";
         await sender.Transport.SendAsync(RelayAuthProtocol.EncodeControlFrame(okJson, frameOptions), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Remote access plan 10B: an authenticated PC mints a single-use invite for a phone it is about to pair through this
+    /// Relay. Allowed only for devices enrolled with an operator-issued invite; TTL at most 5 minutes; at most 10 per hour.
+    /// The token goes back to the requesting connection only and is never logged.
+    /// </summary>
+    private async Task HandleInviteCreateAsync(DeviceConnection sender, JsonElement root, CancellationToken ct)
+    {
+        TimeSpan ttl = RelayRegistry.MaxDeviceInviteTtl;
+        if (root.TryGetProperty("ttl", out JsonElement ttlEl))
+        {
+            if (!ttlEl.TryGetInt32(out int ttlSeconds) || ttlSeconds <= 0)
+            {
+                await SendControlErrorAsync(sender.Transport, ProtocolErrorCode.InvalidMessage, ct).ConfigureAwait(false);
+                return;
+            }
+
+            ttl = TimeSpan.FromSeconds(Math.Min(ttlSeconds, (int)RelayRegistry.MaxDeviceInviteTtl.TotalSeconds));
+        }
+
+        (DeviceInviteResult result, CreatedRelayInvite? invite) =
+            await registry.CreateDeviceInviteAsync(sender.DeviceId, ttl, ct).ConfigureAwait(false);
+        switch (result)
+        {
+            case DeviceInviteResult.Created:
+                string okJson = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{{\"kind\":\"invite.ok\",\"invite\":\"{invite!.Token}\",\"exp\":{invite.ExpiresAt.ToUnixTimeSeconds()}}}");
+                await sender.Transport.SendAsync(RelayAuthProtocol.EncodeControlFrame(okJson, frameOptions), ct).ConfigureAwait(false);
+                break;
+
+            case DeviceInviteResult.RateLimited:
+                metrics.RecordRateLimitHit();
+                await SendControlErrorAsync(sender.Transport, ProtocolErrorCode.RateLimited, ct).ConfigureAwait(false);
+                break;
+
+            default:
+                metrics.RecordRoutingDenial();
+                await SendControlErrorAsync(sender.Transport, ProtocolErrorCode.NotAuthorized, ct).ConfigureAwait(false);
+                break;
+        }
     }
 
     private async Task HandleGrantRevokeAsync(DeviceConnection sender, JsonElement root, CancellationToken ct)

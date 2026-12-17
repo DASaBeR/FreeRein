@@ -160,6 +160,26 @@
             </div>
           </div>
 
+          <section class="card" id="relayCard" style="margin-bottom:16px;">
+            <h3>Connect to Server <span class="pill" id="relayStatePill">Checking…</span></h3>
+            <p class="muted" style="margin-top:0;">
+              Optional. With your own FreeRein server you can pair and use phones that are <strong>not on the same network</strong> (mobile data, another Wi-Fi).
+              The server only forwards encrypted traffic; it cannot read your sessions.
+              Install it with one command on your server, then paste the <code>freerein+server://</code> link it prints here.
+            </p>
+            <div id="relayConnectForm">
+              <div class="field">
+                <label for="relayLinkInput">Server link</label>
+                <input class="input mono" id="relayLinkInput" type="text" autocomplete="off" spellcheck="false" placeholder="freerein+server://…" />
+              </div>
+              <div class="btn-row">
+                <button class="btn" id="relayConnectBtn" onclick="connectRelay()">Connect</button>
+              </div>
+            </div>
+            <div id="relayDetails"></div>
+            <div id="relayFeedback" aria-live="polite"></div>
+          </section>
+
           <div class="grid-2">
             <section class="card">
               <h3>Pair a Phone</h3>

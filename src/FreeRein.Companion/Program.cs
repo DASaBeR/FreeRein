@@ -253,6 +253,28 @@ public sealed class Program
                 });
         });
 
+        // Self-hosted Relay link (remote access plan 10B): "Connect to server" in the dashboard saves it in relay.json.
+        builder.Services.AddSingleton(sp => new RelayConfigStore(sp.GetRequiredService<CompanionOptions>().DataDir));
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionSessionHost host = sp.GetRequiredService<CompanionSessionHost>();
+            var hub = new CompanionRelayHub(
+                sp.GetRequiredService<DeviceIdentity>(),
+                host,
+                sp.GetRequiredService<RelayConfigStore>(),
+                legacyRelayUrl: sp.GetRequiredService<CompanionOptions>().RelayUrl);
+
+            // A phone that paired through the Relay can only reach this PC again once the Relay holds the dual-signed grant.
+            host.PairingCompleted = async (completion, mode, ct) =>
+            {
+                if (mode == NoiseMode.Relay)
+                {
+                    await hub.TryCreateGrantAsync(completion, ct).ConfigureAwait(false);
+                }
+            };
+            return hub;
+        });
+
         builder.Services.AddSingleton<CompanionConnectivityService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<CompanionConnectivityService>());
 
@@ -297,7 +319,7 @@ public sealed class Program
                 pairedCount = pairList.Count(p => !p.RevokedAt.HasValue),
                 listeningEndpoints = conn.AdvertisedEndpoints,
                 activeDeviceIds = conn.ActiveDeviceIds,
-                relayState = conn.RelayState.ToString(),
+                relayState = conn.RelayStatus.State.ToString(),
                 relayConfigured = !string.IsNullOrWhiteSpace(conn.ConfiguredRelayUrl),
                 mdnsActive = conn.IsMdnsAdvertising,
                 hasUsableLan = net?.HasUsableLan ?? false,
@@ -361,7 +383,7 @@ public sealed class Program
                 activeConnections = conn.ActiveDeviceIds.Count,
                 mdnsActive = conn.IsMdnsAdvertising,
                 relayConfigured = !string.IsNullOrWhiteSpace(conn.ConfiguredRelayUrl),
-                relayState = conn.RelayState.ToString(),
+                relayState = conn.RelayStatus.State.ToString(),
                 hasUsableLan = net?.HasUsableLan ?? false,
                 hasUsablePrivateNetwork = net?.HasUsablePrivateNetwork ?? false,
                 hints = net?.Hints.Select(h => new { h.Code, h.Title, h.Message }),
@@ -772,7 +794,12 @@ public sealed class Program
                 ? Results.Ok(new { projectId, removed = true })
                 : Results.NotFound());
 
-        app.MapPost("/api/pairing/start", (QrPairingService pairing, CompanionConnectivityService conn, PendingSasCoordinator sas) =>
+        app.MapPost("/api/pairing/start", async (
+            QrPairingService pairing,
+            CompanionConnectivityService conn,
+            CompanionRelayHub relayHub,
+            PendingSasCoordinator sas,
+            CancellationToken ct) =>
         {
             try
             {
@@ -792,21 +819,48 @@ public sealed class Program
                 IReadOnlyList<string> endpoints = conn.AdvertisedEndpoints.Count > 0
                     ? conn.AdvertisedEndpoints
                     : ["127.0.0.1:47321"];
+
+                // With a connected server, the QR also lets the phone pair from any network: it carries the Relay, a
+                // single-use rendezvous valid as long as the QR, the server's pin, and a one-time invite for the phone.
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                RelayPairingTicket? ticket = await relayHub.PreparePairingAsync(now + PairingUri.MaxLifetime, ct).ConfigureAwait(false);
+                TimeSpan ttl = ticket is null ? PairingUri.MaxLifetime : PairingUri.MaxLifetime - (DateTimeOffset.UtcNow - now);
                 ActivePairingSession session = pairing.BeginSession(
                     lanEndpoints: endpoints,
-                    relayUrl: conn.ConfiguredRelayUrl);
+                    relayUrl: ticket?.RelayUrl,
+                    rendezvousId: ticket?.RendezvousId,
+                    ttl: ttl > TimeSpan.Zero ? ttl : PairingUri.MaxLifetime,
+                    relaySpkiPin: ticket?.SpkiPin,
+                    relayInvite: ticket?.PhoneInvite);
                 return Results.Ok(new
                 {
                     session.SessionId,
                     session.ExpiresAt,
                     qrUri = session.QrUri,
                     endpoints,
+                    viaServer = ticket is not null,
                 });
             }
             catch (InvalidOperationException ex)
             {
                 return Results.Conflict(new { error = ex.Message });
             }
+        });
+
+        app.MapGet("/api/relay", (CompanionRelayHub relayHub) => Results.Ok(ToRelayDto(relayHub.Status)));
+
+        app.MapPost("/api/relay/connect", async (RelayConnectRequest req, CompanionRelayHub relayHub, CancellationToken ct) =>
+        {
+            RelayProblem? connectProblem = await relayHub.ConnectWithLinkAsync(req.Link ?? string.Empty, ct).ConfigureAwait(false);
+            return connectProblem is null
+                ? Results.Ok(ToRelayDto(relayHub.Status))
+                : Results.BadRequest(new { error = connectProblem.Message, hint = connectProblem.Hint, code = connectProblem.Code });
+        });
+
+        app.MapPost("/api/relay/forget", async (CompanionRelayHub relayHub, CancellationToken ct) =>
+        {
+            await relayHub.ForgetAsync(ct).ConfigureAwait(false);
+            return Results.Ok(ToRelayDto(relayHub.Status));
         });
 
         app.MapGet("/api/pairing/status", (QrPairingService pairing, PendingSasCoordinator sas) =>
@@ -862,6 +916,19 @@ public sealed class Program
 
     /// <summary>Request payload for approving or rejecting a live pairing SAS code.</summary>
     public sealed record SasDecisionRequest(bool Approved);
+
+    /// <summary>Request payload for "Connect to server": the <c>freerein+server://</c> link printed by the server installer.</summary>
+    public sealed record RelayConnectRequest(string? Link);
+
+    private static object ToRelayDto(RelayLinkStatus status) => new
+    {
+        state = status.State.ToString(),
+        relayUrl = status.RelayUrl,
+        pinned = status.Pinned,
+        connectedSince = status.ConnectedSince,
+        activePhones = status.ActivePeers,
+        problem = status.Problem is null ? null : new { code = status.Problem.Code, message = status.Problem.Message, hint = status.Problem.Hint },
+    };
 
     /// <summary>Request payload for registering a local PC project directory.</summary>
     public sealed record ProjectUpsertRequest(string WorkingDirectory, string? DisplayName = null);

@@ -1,5 +1,8 @@
 using System.Globalization;
+using System.Net.Security;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Threading.Channels;
 using FreeRein.Connectivity.Protocol;
@@ -10,6 +13,12 @@ namespace FreeRein.Connectivity.Transport;
 /// <summary>Configuration for <see cref="RelayClient"/>.</summary>
 public sealed class RelayClientOptions
 {
+    /// <summary>
+    /// Optional leaf-certificate SPKI pin (<c>sha256/&lt;base64&gt;</c>) for a Relay with a self-signed certificate (IP mode).
+    /// The system trust check always runs first; the pin is only consulted when that check fails (same rule as Android).
+    /// </summary>
+    public string? SpkiPin { get; init; }
+
     /// <summary>Optional default Relay URI used when <see cref="RelayClient.EnrollAsync"/> is called before connecting.</summary>
     public Uri? RelayUri { get; init; }
 
@@ -120,6 +129,25 @@ public sealed class RelayClient : IRelayClient
             $"{{\"kind\":\"rendezvous.open\",\"rv\":{JsonSerializer.Serialize(rendezvousId)},\"exp\":{exp},\"sig\":\"{Base64Url.Encode(sig)}\"}}");
 
         await SendControlRpcAsync(json, expectedOkKind: "rendezvous.ok", cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Asks the Relay for a single-use invite for a phone this PC is about to pair (remote access plan 10B). Only devices
+    /// enrolled with an operator-issued invite may do this; the Relay caps the lifetime at 5 minutes and the rate at
+    /// 10 per hour. The returned token is a secret: put it in the pairing QR only, never in a log.
+    /// </summary>
+    public async ValueTask<(string Token, DateTimeOffset ExpiresAt)> CreateDeviceInviteAsync(TimeSpan ttl, CancellationToken cancellationToken)
+    {
+        EnsureAuthenticated();
+        int seconds = (int)Math.Clamp(ttl.TotalSeconds, 1, 300);
+        string json = string.Create(CultureInfo.InvariantCulture, $"{{\"kind\":\"invite.create\",\"ttl\":{seconds}}}");
+        ControlReply reply = await SendControlRpcAsync(json, expectedOkKind: "invite.ok", cancellationToken).ConfigureAwait(false);
+        if (reply.Invite is null || reply.ExpiresAtUnixSeconds is null || !Base64Url.TryDecode(reply.Invite, 32, out _))
+        {
+            throw new ProtocolException(new ProtocolError(ProtocolErrorCode.InvalidMessage, "malformed invite.ok from Relay"));
+        }
+
+        return (reply.Invite, DateTimeOffset.FromUnixTimeSeconds(reply.ExpiresAtUnixSeconds.Value));
     }
 
     /// <summary>Submits a mutually signed <see cref="PairStatement"/> to create a persistent pair grant on the Relay.</summary>
@@ -349,7 +377,7 @@ public sealed class RelayClient : IRelayClient
         return JsonDocument.Parse(frame.Body.ToArray());
     }
 
-    private async ValueTask SendControlRpcAsync(string json, string expectedOkKind, CancellationToken cancellationToken)
+    private async ValueTask<ControlReply> SendControlRpcAsync(string json, string expectedOkKind, CancellationToken cancellationToken)
     {
         await controlRpcLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -370,7 +398,7 @@ public sealed class RelayClient : IRelayClient
 
                 if (string.Equals(reply.Kind, expectedOkKind, StringComparison.Ordinal))
                 {
-                    return;
+                    return reply;
                 }
 
                 ProtocolErrorCode code = reply.ErrorCode ?? ProtocolErrorCode.NotAuthorized;
@@ -482,7 +510,9 @@ public sealed class RelayClient : IRelayClient
 
             if (waiter is not null)
             {
-                waiter.TrySetResult(new ControlReply(kind!, errCode));
+                string? invite = TryGetString(doc.RootElement, "invite", out string? inv) ? inv : null;
+                long? exp = doc.RootElement.TryGetProperty("exp", out JsonElement expEl) && expEl.TryGetInt64(out long e) ? e : null;
+                waiter.TrySetResult(new ControlReply(kind!, errCode, invite, exp));
             }
             else if (errCode.HasValue)
             {
@@ -505,11 +535,28 @@ public sealed class RelayClient : IRelayClient
         }
     }
 
-    private static async ValueTask<WebSocket> OpenDefaultWebSocketAsync(Uri relayUri, CancellationToken ct)
+    private async ValueTask<WebSocket> OpenDefaultWebSocketAsync(Uri relayUri, CancellationToken ct)
     {
         var ws = new ClientWebSocket();
         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(25);
-        await ws.ConnectAsync(relayUri, ct).ConfigureAwait(false);
+        if (!string.IsNullOrEmpty(options.SpkiPin))
+        {
+            string pin = options.SpkiPin;
+            TimeProvider clock = options.TimeProvider;
+            ws.Options.RemoteCertificateValidationCallback = (_, certificate, _, errors) =>
+                RelayCertificatePinning.IsTrusted(certificate as X509Certificate2 ?? (certificate is null ? null : new X509Certificate2(certificate)), errors, pin, clock.GetUtcNow());
+        }
+
+        try
+        {
+            await ws.ConnectAsync(relayUri, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            ws.Dispose();
+            throw;
+        }
+
         return ws;
     }
 
@@ -536,7 +583,7 @@ public sealed class RelayClient : IRelayClient
         return fallback;
     }
 
-    private readonly record struct ControlReply(string Kind, ProtocolErrorCode? ErrorCode);
+    private readonly record struct ControlReply(string Kind, ProtocolErrorCode? ErrorCode, string? Invite = null, long? ExpiresAtUnixSeconds = null);
 
     private sealed class RelayTransportConnection(RelayClient client, int maxFrameBytes, bool ownsClient) : ITransportConnection
     {
@@ -557,5 +604,45 @@ public sealed class RelayClient : IRelayClient
 
         public ValueTask DisposeAsync() =>
             ownsClient ? client.DisposeAsync() : ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>
+/// Relay TLS trust rule shared with the Android app (remote access plan 10B): a certificate the system trusts is always
+/// accepted; otherwise only a leaf whose SubjectPublicKeyInfo SHA-256 matches the pin, and which is inside its validity
+/// period, is accepted. Hostname and chain errors are ignored for a pinned leaf, because an IP-mode Relay's self-signed
+/// certificate is trusted through the pin alone.
+/// </summary>
+public static class RelayCertificatePinning
+{
+    /// <summary>Computes the <c>sha256/&lt;base64&gt;</c> pin of <paramref name="certificate"/>'s public key.</summary>
+    public static string ComputePin(X509Certificate2 certificate)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        byte[] spki = certificate.PublicKey.ExportSubjectPublicKeyInfo();
+        return "sha256/" + Convert.ToBase64String(SHA256.HashData(spki));
+    }
+
+    /// <summary>Applies the trust rule. <paramref name="pin"/> may be <see langword="null"/> (system trust only).</summary>
+    public static bool IsTrusted(X509Certificate2? certificate, SslPolicyErrors errors, string? pin, DateTimeOffset now)
+    {
+        if (errors == SslPolicyErrors.None)
+        {
+            return true;
+        }
+
+        if (certificate is null || string.IsNullOrEmpty(pin) || (errors & SslPolicyErrors.RemoteCertificateNotAvailable) != 0)
+        {
+            return false;
+        }
+
+        if (now.UtcDateTime < certificate.NotBefore.ToUniversalTime() || now.UtcDateTime > certificate.NotAfter.ToUniversalTime())
+        {
+            return false;
+        }
+
+        byte[] expected = System.Text.Encoding.ASCII.GetBytes(pin);
+        byte[] actual = System.Text.Encoding.ASCII.GetBytes(ComputePin(certificate));
+        return CryptographicOperations.FixedTimeEquals(expected, actual);
     }
 }
