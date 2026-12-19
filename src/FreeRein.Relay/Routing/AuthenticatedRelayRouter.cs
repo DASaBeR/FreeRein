@@ -398,10 +398,14 @@ public sealed class AuthenticatedRelayRouter : IRelayConnectionRouter
 
         string rv = rvEl.GetString()!;
         DateTimeOffset now = timeProvider.GetUtcNow();
-        DateTimeOffset expiresAt = DateTimeOffset.FromUnixTimeSeconds(exp);
+        DateTimeOffset requestedExpiry = DateTimeOffset.FromUnixTimeSeconds(exp);
+        // The PC sets exp by its own clock, which may differ from ours by up to the same tolerance as authentication
+        // (a Windows PC 35 s ahead was refused when this allowed 5 s). The lifetime itself is enforced on the Relay's
+        // clock: the rendezvous lives MaxRendezvousTtl from now, whatever exp says (the PC's QR session expires on its
+        // own clock, and the rendezvous stays single use and capped at MaxRendezvousHandshakeFrames).
         if (!HeaderRules.IsValidIdentifier(rv, 64) ||
-            expiresAt <= now ||
-            expiresAt > now + MaxRendezvousTtl + TimeSpan.FromSeconds(5) ||
+            requestedExpiry <= now - ClockSkewTolerance ||
+            requestedExpiry > now + MaxRendezvousTtl + ClockSkewTolerance ||
             !Base64Url.TryDecode(sigEl.GetString(), 64, out byte[]? sig) ||
             !RelayAuthProtocol.VerifyRendezvous(sender.Ed25519PublicKey.Span, rv, exp, sig!))
         {
@@ -410,7 +414,7 @@ public sealed class AuthenticatedRelayRouter : IRelayConnectionRouter
         }
 
         CleanupExpiredRendezvous();
-        var state = new RendezvousState(rv, sender.DeviceId, sender.TenantId, expiresAt);
+        var state = new RendezvousState(rv, sender.DeviceId, sender.TenantId, now + MaxRendezvousTtl);
         if (!rendezvousById.TryAdd(rv, state))
         {
             await SendControlErrorAsync(sender.Transport, ProtocolErrorCode.NotAuthorized, ct).ConfigureAwait(false);

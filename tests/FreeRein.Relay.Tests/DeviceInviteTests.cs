@@ -231,6 +231,47 @@ public sealed class DeviceInviteTests : IDisposable
         Assert.Equal(ProtocolErrorCode.RateLimited, limited.Error.Code);
     }
 
+    // Regression (2026-12-19 field test): a Windows PC 35 s ahead of the Relay could never pair through it, because the
+    // rendezvous expiry allowed only 5 s of clock difference while authentication allows 5 minutes.
+    [Theory]
+    [InlineData(155)] // PC clock 35 s ahead, QR valid 120 s by the PC's clock
+    [InlineData(120 + 299)] // PC clock almost 5 minutes ahead
+    [InlineData(-60)] // PC clock 3 minutes behind: exp is already past by the Relay's clock
+    public async Task Router_Rendezvous_AcceptsPcClockSkewWithinAuthTolerance(int expSecondsFromRelayNow)
+    {
+        await using RelayTestFactory factory = new(tempDir);
+        using DeviceIdentity pc = DeviceIdentity.Generate();
+        await using RelayClient pcRelay = await EnrolledPcAsync(factory, pc);
+        string rv = Base64Url.Encode(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+
+        await pcRelay.OpenRendezvousAsync(rv, DateTimeOffset.UtcNow.AddSeconds(expSecondsFromRelayNow), CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData(120 + 300 + 30)] // beyond the lifetime plus the skew tolerance
+    [InlineData(-300 - 30)] // expired longer ago than the skew tolerance
+    public async Task Router_Rendezvous_RejectsExpiryOutsideSkewTolerance(int expSecondsFromRelayNow)
+    {
+        await using RelayTestFactory factory = new(tempDir);
+        using DeviceIdentity pc = DeviceIdentity.Generate();
+        await using RelayClient pcRelay = await EnrolledPcAsync(factory, pc);
+        string rv = Base64Url.Encode(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+
+        ProtocolException refused = await Assert.ThrowsAsync<ProtocolException>(async () =>
+            await pcRelay.OpenRendezvousAsync(rv, DateTimeOffset.UtcNow.AddSeconds(expSecondsFromRelayNow), CancellationToken.None));
+        Assert.Equal(ProtocolErrorCode.NotAuthorized, refused.Error.Code);
+    }
+
+    private static async Task<RelayClient> EnrolledPcAsync(RelayTestFactory factory, DeviceIdentity pc)
+    {
+        RelayRegistry registry = factory.Services.GetRequiredService<RelayRegistry>();
+        await registry.CreateTenantAsync("home");
+        string pcInvite = (await registry.CreateInviteAsync("home", TimeSpan.FromMinutes(30), maxUses: 1)).Token;
+        RelayClient pcRelay = CreateClient(factory, pc);
+        await pcRelay.ConnectAndEnrollAsync(RelayWsUri, pcInvite, CancellationToken.None);
+        return pcRelay;
+    }
+
     private async Task<RelayRegistry> NewRegistryAsync()
     {
         var registry = new RelayRegistry(DbPath);
