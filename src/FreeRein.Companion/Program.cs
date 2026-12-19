@@ -832,13 +832,17 @@ public sealed class Program
                     ttl: ttl > TimeSpan.Zero ? ttl : PairingUri.MaxLifetime,
                     relaySpkiPin: ticket?.SpkiPin,
                     relayInvite: ticket?.PhoneInvite);
+                // A server with a publicly trusted certificate also hosts the browser app: the QR becomes an https link
+                // that an iPhone's (or any phone's) camera opens there. The FreeRein app reads both forms.
+                bool webLink = ticket is { SpkiPin: null };
                 return Results.Ok(new
                 {
                     session.SessionId,
                     session.ExpiresAt,
-                    qrUri = session.QrUri,
+                    qrUri = webLink ? PairingUri.ToWebLink(session.QrUri, ticket!.RelayUrl) : session.QrUri,
                     endpoints,
                     viaServer = ticket is not null,
+                    opensInBrowser = webLink,
                 });
             }
             catch (InvalidOperationException ex)

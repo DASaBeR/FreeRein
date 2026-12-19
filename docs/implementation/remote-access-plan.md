@@ -1,6 +1,6 @@
 # FreeRein Remote Access Plan (Phases 10–12)
 
-> Status: **10A** and **10B** (PC side 10B-1, phone side 10B-2) **implemented** (2026-12-17). Open: on-device cellular test, then Phase 11. Written 2026-12-17. Follows [product-delivery-plan.md](product-delivery-plan.md) (Phases 7–9, done; v0.2.0-beta.1).
+> Status: **10A** and **10B** (PC side 10B-1, phone side 10B-2) **implemented** (2026-12-17). **Phase 11** (browser client) **implemented** (2026-12-19). Open: on-device cellular test, real-browser test on a domain Relay, then Phase 12. Written 2026-12-17. Follows [product-delivery-plan.md](product-delivery-plan.md) (Phases 7–9, done; v0.2.0-beta.1).
 
 ## Goal
 
@@ -115,6 +115,13 @@ Not verified:
 - **D10B-1 Who may mint phone invites:** only devices enrolled with an operator-issued invite (`setup` / admin CLI), i.e. the user's PCs. A phone enrolled with a PC-minted invite can never mint one. Invites are single use, at most 5 minutes, at most 10 per hour per PC.
 - **D10B-2 Delivery:** two commits. 10B-1 is the PC side, tested end to end in .NET with a simulated phone through a real Relay. 10B-2 is the TS package and Android app.
 
+### Phase 11 decisions (user, 2026-12-17)
+
+- **D11-1 Browser key storage: encrypted raw keys.** The browser keeps its X25519/Ed25519 private keys in IndexedDB, encrypted with a non-extractable AES-GCM key. The shared Noise code stays synchronous. Accepted risk: script injected into the page (XSS, or a malicious server operator) can copy the keys and impersonate that browser until it is revoked. Mitigations: strict CSP, no third-party code, and revoke from the PC dashboard.
+- **D11-2 Browser rights: same defaults as phones.** Browsers report platform `web` so the dashboard shows them, but policy defaults are unchanged.
+- **D11-3 UI: reuse the Android app's screens** via react-native-web, with platform files (`*.web.ts[x]`) for storage, pins, camera and biometrics.
+- **D11-4 Delivery: one commit.**
+
 ### 10B-1 result (2026-12-17, PC side)
 
 - **Relay:**
@@ -190,6 +197,33 @@ Not verified:
   - The cross-language path is covered only by shared formats and the .NET end-to-end test, not by a TS phone talking to the .NET Relay.
 - **Release:** still on hold until the on-device test passes. The 10A items above (arm64 hardware, real Let's Encrypt, first CI/release run) are also open.
 
+### Phase 11 result (2026-12-19, browser client)
+
+Differences from the 11A/11B outline above, following the user's decisions: keys are encrypted raw keys, not non-extractable WebCrypto keys (D11-1). Browsers get no separate device class (D11-2). The web app lives in `mobile/app/web/` and reuses the app's screens (D11-3).
+
+| Piece | Where |
+|---|---|
+| Relay serves the browser app from the same origin as `/ws`. `/` and `/pair` return `index.html`, other files are served as is, and everything else is 404. Strict CSP (`default-src 'none'`, `script-src 'self'`, `connect-src` only this host) plus nosniff, `X-Frame-Options: DENY`, `no-referrer`, COOP/CORP and a Permissions-Policy. `index.html` is `no-cache`; `/assets` are immutable. New option `Relay:WebRoot` (default `web/` next to the binary); without `index.html` only `/ws` is served. | `src/FreeRein.Relay/Web/RelayWebApp.cs`, `RelayOptions.cs`, `Program.cs` |
+| Image: a Node stage builds the web app (`npm ci --ignore-scripts`, lockfiles) on the build platform and copies `dist` into the image. New `.dockerignore`. | `deploy/relay/Dockerfile`, `.dockerignore` |
+| Web pairing link `https://<relay>/pair#<payload>` (`PairingUri.ToWebLink`). The Companion shows it only when the Relay has no SPKI pin (domain mode), and the dashboard labels it "Works from anywhere · iPhone too". | `PairingUri.cs`, Companion `Program.cs`, `wwwroot/app.js` |
+| `normalizePairingLink` / `webPairingLinkHost`. `parsePairingUri` accepts both forms, so the Android app reads web links too. | `mobile/packages/connectivity/src/pairing.ts` |
+| `EncryptedKeyValueStore`: AES-256-GCM under a non-extractable key in IndexedDB, with the record name bound as AAD. | `mobile/packages/connectivity/src/secure-store.ts` |
+| Browser bridges: identity and settings in the encrypted store, `navigator.storage.persist()`, WebAuthn platform check for sensitive actions (falls back to a confirmation dialog), online/offline network monitor, no LAN discovery, no direct connections, refusal of pairing codes for another server, the `/pair#` fragment removed from history after reading. jsQR camera scanner. | `mobile/app/src/*.web.ts[x]` |
+| App: platform constants (`DEVICE_NAME`, `DEVICE_PLATFORM`, `SUPPORTS_DIRECT_CONNECTIONS`). Pairing and reconnect skip LAN endpoints on web. Deep links accept both link forms. | `sessionController.ts`, `nativeBridges.ts`, `App.tsx` |
+| Vite + react-native-web build (`npm run build:web`), PWA manifest and icons. | `mobile/app/web/`, `package.json` |
+| Threat model: browser exception to the blind Relay, adversary T9, §4 "TB6: Browser client", residual risks 7–8, §11. | `docs/security/connectivity-threat-model.md` |
+
+Verification:
+- .NET **361/361** (was 340): `RelayWebAppTests` (12) and `PairingWebLinkTests` (9).
+- TS **137/137** (was 131): `web-client.test.ts` (6).
+- App typecheck clean; `npm run build:web` succeeds.
+
+Not verified (open):
+- **The app in a real browser** against a Relay with a real domain and Let's Encrypt certificate: scan or open the link → SAS → session control → revoke. **Safari on iPhone** is the important one (IndexedDB eviction, camera, WebAuthn). Browsers cannot use the self-signed IP-mode certificate.
+- **The image build** with the new web stage (`docker build`) and the first GitHub run of it.
+- **The Android app reading a web-form QR** on a device (covered only by the shared parser tests).
+- **Bundle size:** 680 KB (221 KB gzip) is over Vite's 500 KB warning. Accepted for now; code splitting is optional.
+
 ## Progress log
 
 | Date | Section | Result |
@@ -198,3 +232,4 @@ Not verified:
 | 2026-12-17 | 10A | Implemented (see "10A result"). .NET 318/318, installer e2e 30/30, ShellCheck clean. Fixed the pre-existing `/data` volume-ownership crash. Open: arm64 on hardware, real LE, first CI/release run. Phone not needed. |
 | 2026-12-17 | 10B-1 | PC side implemented (see "10B-1 result"). .NET 340/340, 6/6 security mutants killed. |
 | 2026-12-17 | 10B-2 | Phone side implemented (see "10B-2 result"). TS 131/131, app typecheck, audits clean. Open: on-device cellular test against a real Relay. |
+| 2026-12-19 | 11 | Browser client implemented (see "Phase 11 result"). .NET 361/361, TS 137/137, typecheck and web build clean. Threat model updated. Open: real-browser test on a domain Relay (Safari on iPhone), image build. |

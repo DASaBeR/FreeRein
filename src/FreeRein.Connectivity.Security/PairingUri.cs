@@ -155,6 +155,35 @@ public static class PairingUri
     public static readonly TimeSpan MaxLifetime = TimeSpan.FromSeconds(120);
 
     private const string Prefix = "freerein://pair?";
+
+    /// <summary>
+    /// Turns a <c>freerein://pair?…</c> QR into the web form <c>https://&lt;relay host&gt;/pair#…</c> (remote access plan
+    /// 11): a phone's camera opens it in the browser app served by the Relay, and the FreeRein app reads it too. The
+    /// payload moves into the URL fragment, which browsers never send to the server. Only for Relays with a publicly
+    /// trusted certificate (domain mode): browsers cannot use a pinned self-signed one.
+    /// </summary>
+    /// <param name="qrUri">A QR built by <see cref="Encode"/>.</param>
+    /// <param name="relayUrl">The Relay's <c>wss://</c> URL; its host and port become the link's.</param>
+    public static string ToWebLink(string qrUri, string relayUrl)
+    {
+        ArgumentNullException.ThrowIfNull(qrUri);
+        ArgumentNullException.ThrowIfNull(relayUrl);
+        if (!qrUri.StartsWith(Prefix, StringComparison.Ordinal) || qrUri.Length == Prefix.Length)
+        {
+            throw new ArgumentException("Not a FreeRein pairing URI.", nameof(qrUri));
+        }
+
+        if (!Uri.TryCreate(relayUrl, UriKind.Absolute, out Uri? relay) ||
+            !string.Equals(relay.Scheme, "wss", StringComparison.Ordinal) ||
+            !string.IsNullOrEmpty(relay.UserInfo) ||
+            relay.HostNameType is not (UriHostNameType.Dns or UriHostNameType.IPv4))
+        {
+            throw new ArgumentException("The Relay URL must be wss:// with a host name.", nameof(relayUrl));
+        }
+
+        string authority = relay.IsDefaultPort ? relay.IdnHost : $"{relay.IdnHost}:{relay.Port}";
+        return $"https://{authority.ToLowerInvariant()}/pair#{qrUri[Prefix.Length..]}";
+    }
     private const int MaxUriLength = 2048;
     private const int MaxLanEndpoints = 8;
 

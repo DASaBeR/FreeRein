@@ -18,12 +18,14 @@ import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {
   FREEREIN_COLORS as C,
   FREEREIN_RADIUS as R,
+  normalizePairingLink,
   portForwardingWarning,
   type MobileDeviceIdentity,
   type NetworkAvailability,
 } from '@freerein/connectivity';
 import {createNativeNoiseCrypto} from './src/nativeCrypto';
-import {AndroidNonVpnNetworkMonitor, loadOrCreateKeystoreIdentity} from './src/nativeBridges';
+import {PlatformNetworkMonitor, loadOrCreateKeystoreIdentity, takeInitialPairingLink} from './src/nativeBridges';
+import {brandMarkWhite} from './src/assets/brand';
 import {MobileSessionController, type SessionSnapshot} from './src/sessionController';
 import {QuestionTabs} from './src/components/QuestionTabs';
 import {ChatTranscriptView} from './src/components/ChatTranscriptView';
@@ -35,7 +37,7 @@ type Tab = 'chat' | 'projects' | 'connect' | 'settings';
 
 export default function App() {
   const crypto = useMemo(() => createNativeNoiseCrypto(), []);
-  const monitor = useMemo(() => new AndroidNonVpnNetworkMonitor(), []);
+  const monitor = useMemo(() => new PlatformNetworkMonitor(), []);
 
   const [tab, setTab] = useState<Tab>('connect');
   const [identity, setIdentity] = useState<MobileDeviceIdentity | null>(null);
@@ -72,11 +74,20 @@ export default function App() {
         await ctrl.initialize();
         setController(ctrl);
 
+        // Web: the /pair#… link the browser app was opened with (taken once, then removed from the address bar).
+        const webPairLink = takeInitialPairingLink();
+        if (webPairLink) {
+          setQrInput(webPairLink);
+          setTab('connect');
+          void ctrl.pairWithQrUri(webPairLink);
+          return;
+        }
+
         const initialUrl = await Linking.getInitialURL();
         if (initialUrl) {
           const routed = ctrl.handleDeepLink(initialUrl);
           if (routed === 'pair') {
-            setQrInput(initialUrl);
+            setQrInput(normalizePairingLink(initialUrl) ?? initialUrl);
             setShowAdvancedNet(true);
             setTab('connect');
           } else if (routed === 'activity') {
@@ -89,8 +100,9 @@ export default function App() {
       });
 
     const linkSub = Linking.addEventListener('url', ({url}) => {
-      if (url.startsWith('freerein://pair?')) {
-        setQrInput(url);
+      const pairLink = normalizePairingLink(url);
+      if (pairLink) {
+        setQrInput(pairLink);
         setShowAdvancedNet(true);
         setTab('connect');
       } else if (ctrlRef?.handleDeepLink(url) === 'activity') {
@@ -140,7 +152,7 @@ export default function App() {
           <View style={styles.brandRow}>
             <View style={styles.brandMark}>
               <Image
-                source={require('./src/assets/freerein-mark-white.png')}
+                source={brandMarkWhite}
                 style={styles.brandMarkImg}
                 resizeMode="contain"
                 accessibilityIgnoresInvertColors

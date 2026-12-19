@@ -1,6 +1,6 @@
 # Connectivity Threat Model
 
-**Status:** Proposed · **Last updated:** 2026-12-03 · **Method:** assets → trust boundaries → adversaries → STRIDE → mitigations → tests → residual risk
+**Status:** Proposed · **Last updated:** 2026-12-19 (browser client, §4.3 and §11) · **Method:** assets → trust boundaries → adversaries → STRIDE → mitigations → tests → residual risk
 
 **Existing:** none (empty repository). This models the proposed design in [connectivity-overview.md](../architecture/connectivity-overview.md). No mitigation listed here is implemented or verified yet.
 
@@ -31,6 +31,7 @@ flowchart LR
 
 - **Trusted:** the PC Companion process (the execution boundary) and the Mobile app process for the user's own session.
 - **Untrusted:** the network, the Relay (assumed possibly compromised, malicious, misconfigured, or run by a third party), other tenants, and discovery responses.
+- **Exception for the browser client (D10-2):** the Relay serves the browser app's code. For a browser pair, the Relay operator is therefore **trusted to deliver unmodified code**, and the blind-Relay property above does not hold for that pair. Native-app pairs keep the fully blind Relay property. See §11.
 - **Out of scope:** agent processes and AI providers. FreeRein relays their output but does not sandbox them.
 
 ## 3. Adversaries
@@ -45,6 +46,7 @@ flowchart LR
 | T6 | Thief of an unlocked or locked phone | Physical access to a paired Mobile |
 | T7 | Shoulder-surfer / QR photographer | Sees or captures the pairing QR |
 | T8 | Local malware on the PC as the same user | Reads user files and process memory |
+| T9 | Script injected into the browser app | XSS, a malicious or compromised Relay operator serving altered code, or a malicious browser extension. Runs with the page's rights: reads decrypted keys and session content, sends commands. |
 
 ## 4. STRIDE by boundary
 
@@ -76,12 +78,28 @@ flowchart LR
 | Silent permission approval | Agent permission prompts are always forwarded to the user. No auto-approve unless the user explicitly configures it in the agent itself. | `Perm_NeverAutoApproved` |
 | A compromised Mobile does damage | Pair policy (projects, capabilities). Revocation from the PC. Audit log. | `Policy_EnforcedPerPair` |
 
+### TB6: Browser client (remote access plan, Phase 11)
+
+The browser app is the same React Native screens built with react-native-web. The Relay serves it from the same origin as `/ws`. Its pairs use the same Noise protocol and report platform `web`; by D11-2 they get the same policy defaults as phones.
+
+| Threat | Mitigation | Test |
+|--------|------------|------|
+| Relay operator serves altered app code (T3/T9) | **Not mitigated: accepted by D10-2.** The operator is trusted to deliver code for browser pairs. In the intended setup the user runs their own Relay. Users who do not trust the Relay operator use the native app. | Documented here |
+| Injected script steals keys (T9) | **Partly mitigated: accepted risk D11-1.** Keys are stored in IndexedDB encrypted with a non-extractable AES-GCM key, so storage dumps and copies of the database are useless without the browser. Script in the page can still decrypt them like the app does. Defences: strict CSP (`default-src 'none'`, `script-src 'self'`, no inline script, no third-party origins), no third-party code at runtime, `frame-ancestors 'none'`. Recovery: revoke the browser from the PC dashboard. | `RelayWebAppTests` (CSP and headers), `web-client.test.ts` (encrypted store) |
+| Session or keys sent to another server | CSP `connect-src` allows only `'self'` and `wss://<this host>`. The app refuses a pairing code whose server is not the page's own origin. | `RelayWebAppTests`, `web-client.test.ts` |
+| Pairing secret leaks through the link | The web link is `https://<relay>/pair#<payload>`. The fragment is never sent to the server, and the app removes it from the address bar and history after reading it. `Referrer-Policy: no-referrer`. The PSK is still single use and expires in ≤ 120 s. | `PairingWebLinkTests` |
+| Clickjacking or framing the app | `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin`. | `RelayWebAppTests` |
+| Fake Relay with a self-signed certificate | Browsers cannot pin a certificate, so the browser app is offered only for a Relay with a publicly trusted certificate (domain mode). The Companion emits the web link only when the Relay has no SPKI pin. | `PairingWebLinkTests` |
+| Stale or mixed app versions | `index.html` is served `no-cache`; build files under `/assets` are content-hashed and immutable. | `RelayWebAppTests` |
+| Direct LAN connection from a page | Not offered: an `https` page cannot open `ws://` to the PC. Browser pairs always go through the Relay, so all of §6 applies. | Design |
+
 ## 5. Physical and pairing threats
 
 | Threat | Mitigation |
 |--------|-----------|
 | T6 stolen phone | The app can require device biometric or PIN before sending commands (configurable). Revoke from the PC, plus Relay grant deletion. Keys are non-exportable on the Mobile. |
 | T7 photographed QR | The QR expires in ≤ 120 s and is single use. A SAS confirmation on both screens is required. The PC shows the name and fingerprint of the device that paired. |
+| T6 stolen device with a paired browser | Browser keys are **not** hardware-backed or non-exportable (D11-1). Anyone who can use the browser profile can use the pair. Sensitive actions ask for a WebAuthn platform check (Face ID, Touch ID, Windows Hello, device PIN) when available; without one they fall back to a plain confirmation dialog. Revoke the browser from the PC. |
 | T8 same-user malware on the PC | **Not mitigated.** DPAPI CurrentUser keys can be decrypted by any process running as that user. Documented as a residual risk. |
 
 ## 6. Metadata visible to the Relay
@@ -103,13 +121,16 @@ Padding to hide frame sizes is **not** in v1 (see open questions).
 3. Relay availability: a malicious Relay can always drop traffic.
 4. Metadata analysis (see §6).
 5. Port-forwarded listener: the pre-authentication parser is internet-exposed, so it is fuzzed and kept minimal.
-6. Supply chain of the crypto and React Native native libraries (ADR-003): pinned versions, lockfiles, review on upgrade.
+6. Supply chain of the crypto and React Native native libraries (ADR-003): pinned versions, lockfiles, review on upgrade. For the browser app this also covers react-native-web, jsQR and the Vite build, which are bundled into the served code.
+7. Browser pairs trust the Relay operator to deliver unmodified code (D10-2). A malicious operator can take over every browser pair on that Relay.
+8. Browser keys can be copied by script running in the page (D11-1). They stay usable until the browser is revoked.
 
 ## 8. Assumptions
 
 - The Noise patterns provide the documented properties when implemented to spec, verified with test vectors.
 - OS secure storage behaves as documented by the platform vendor.
 - The user scans the QR code from the real PC screen. The QR channel is an authentic out-of-band channel.
+- Browser client: the web PKI authenticates the Relay's domain, and the browser enforces the CSP and the same-origin policy.
 
 ## 9. Open questions
 
@@ -120,3 +141,7 @@ Padding to hide frame sizes is **not** in v1 (see open questions).
 ## 10. Security limitations summary
 
 This design protects content confidentiality and integrity, and command authorization, against the network and the Relay. It does **not** protect against: a compromised endpoint, metadata analysis, denial of service by the Relay operator, or same-user malware on the PC.
+
+## 11. Browser client summary
+
+For browser pairs the guarantee is weaker than for native pairs. The network still cannot read or change content, but the Relay operator is trusted to serve honest code (D10-2), and script running in the page can copy the browser's keys (D11-1). The native app keeps the blind-Relay property and hardware-backed keys. Use it when you do not run the Relay yourself.

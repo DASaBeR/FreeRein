@@ -77,7 +77,9 @@ export {
   encodePairStatementCanonical,
   encodePairingMessage3Payload,
   isValidSpkiPin,
+  normalizePairingLink,
   parsePairingUri,
+  webPairingLinkHost,
   signPairStatement,
   verifyPairStatement,
   type PairStatement,
@@ -212,3 +214,4 @@ export {
   type MarkdownInline,
   type MarkdownListItem,
 } from './markdown-parser';
+export {EncryptedKeyValueStore, type KeyValueBackend} from './secure-store';

@@ -425,6 +425,7 @@
       lastPoll: 0,
       polling: false,
       viaServer: !!res.data.viaServer,
+      opensInBrowser: !!res.data.opensInBrowser,
     };
     document.getElementById('startPairingBtn').textContent = 'New QR';
     document.getElementById('copyPairingBtn').style.display = 'inline-flex';
@@ -480,7 +481,9 @@
     box.innerHTML = `<div class="qr-stage">
       <div>${svg}</div>
       <div><span class="pill jade">Expires in ${mins}:${secs}</span>${state.pairingSession.viaServer
-        ? ' <span class="pill info" title="Phones on another network can pair through your FreeRein server">Works from anywhere</span>'
+        ? (state.pairingSession.opensInBrowser
+          ? ' <span class="pill info" title="Phones on another network can pair through your FreeRein server. An iPhone (or any phone) camera opens this code in the browser app.">Works from anywhere · iPhone too</span>'
+          : ' <span class="pill info" title="Phones on another network can pair through your FreeRein server">Works from anywhere</span>')
         : ' <span class="pill" title="Connect to a FreeRein server to pair from other networks">Same network only</span>'}</div>
       <div class="muted" style="text-align:center;">${state.pairingSession.pendingApprovals
         ? 'A phone just scanned this code. Compare the 6-digit number below and approve it.'

@@ -33,6 +33,7 @@ import {
   pairThroughRelay,
   parseBridgePayload,
   parseErrorCode,
+  normalizePairingLink,
   parseManualEndpoint,
   parsePairingUri,
   registerWithRelayAfterLocalPairing,
@@ -63,7 +64,11 @@ import {
 } from '@freerein/connectivity';
 import {
   authenticateBiometric,
+  DEVICE_NAME,
+  DEVICE_PLATFORM,
+  SUPPORTS_DIRECT_CONNECTIONS,
   loadKeystoreJson,
+  relayUnsupportedReason,
   saveKeystoreJson,
   setRelaySpkiPins,
   startLocalHostDiscovery,
@@ -479,8 +484,18 @@ export class MobileSessionController {
         this.applyPins({url: relayUrl, pin: relayPin});
       }
 
+      const relayProblem = relayUrl ? relayUnsupportedReason(relayUrl) : null;
+      if (relayProblem) {
+        this.connecting = false;
+        this.statusMessage = relayProblem;
+        this.emit();
+        return false;
+      }
+
       const lanUrls: string[] = [];
-      if (overrideEndpointUrl) {
+      if (!SUPPORTS_DIRECT_CONNECTIONS) {
+        // A browser page cannot open ws:// connections to the PC (mixed content); it pairs through the server only.
+      } else if (overrideEndpointUrl) {
         lanUrls.push(overrideEndpointUrl);
       } else {
         for (const lan of qr.lanEndpoints) {
@@ -491,7 +506,9 @@ export class MobileSessionController {
 
       if (lanUrls.length === 0 && !relayUrl) {
         this.connecting = false;
-        this.statusMessage = 'No reachable network address was found in that pairing code.';
+        this.statusMessage = SUPPORTS_DIRECT_CONNECTIONS
+          ? 'No reachable network address was found in that pairing code.'
+          : 'This pairing code works on the same Wi-Fi only. Connect your computer to your FreeRein server (Devices & Pairing → Connect to Server), then show a new QR.';
         this.emit();
         return false;
       }
@@ -522,7 +539,7 @@ export class MobileSessionController {
         try {
           const ws = await this.socketFactory(candidate);
           const transport: FrameTransport = wrapDirectSocket(ws, 'lan');
-          result = await pairMobileWithQr(transport, this.identity, 'FreeRein Android', 'android', qrUri, confirmSas, {
+          result = await pairMobileWithQr(transport, this.identity, DEVICE_NAME, DEVICE_PLATFORM, qrUri, confirmSas, {
             mode: 'direct',
             crypto: this.crypto,
           });
@@ -540,8 +557,8 @@ export class MobileSessionController {
         this.statusMessage = 'Connecting through your server…';
         this.emit();
         const outcome = await pairThroughRelay(this.identity, this.socketFactory, qrUri, confirmSas, {
-          deviceName: 'FreeRein Android',
-          platform: 'android',
+          deviceName: DEVICE_NAME,
+          platform: DEVICE_PLATFORM,
           crypto: this.crypto,
         });
         result = outcome.result;
@@ -659,7 +676,9 @@ export class MobileSessionController {
       candidateMap.set(explicitUrl, this.pairedPc.endpoints.find(e => e.url === explicitUrl) ?? {kind: 'lan', url: explicitUrl});
     } else {
       for (const ep of this.pairedPc.endpoints) {
-        candidateMap.set(ep.url, ep);
+        if (SUPPORTS_DIRECT_CONNECTIONS || ep.kind === 'relay') {
+          candidateMap.set(ep.url, ep);
+        }
       }
       // Include freshly mDNS-discovered LAN hosts in case PC IP changed via DHCP!
       for (const host of this.discoveredHosts) {
@@ -1067,7 +1086,7 @@ export class MobileSessionController {
 
   /** Handles actionable deep links such as `freerein://session/<id>/question/<qid>`. */
   handleDeepLink(url: string): 'pair' | 'activity' | null {
-    if (url.startsWith('freerein://pair?')) {
+    if (normalizePairingLink(url)) {
       return 'pair';
     }
     const match = /^freerein:\/\/session\/([^/]+)(?:\/question\/([^/?]+))?/.exec(url);

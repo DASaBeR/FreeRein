@@ -29,6 +29,12 @@ public sealed class RelayOptions
     /// <summary>Reverse-proxy forwarded-header settings.</summary>
     public RelayForwardedHeadersOptions ForwardedHeaders { get; set; } = new();
 
+    /// <summary>
+    /// Folder with the browser app (remote access plan 11). Empty: <c>web</c> next to the Relay binary (the image ships
+    /// it there). When the folder has no <c>index.html</c>, the browser app is off and only <c>/ws</c> is served.
+    /// </summary>
+    public string WebRoot { get; set; } = string.Empty;
+
     /// <summary>Full path to the SQLite database file.</summary>
     public string DatabasePath => Path.Combine(DataDir, "relay.db");
 }

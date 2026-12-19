@@ -12,6 +12,23 @@ import {
 
 const {FreeReinNet, FreeReinKeystore, FreeReinBiometric} = NativeModules;
 
+/** How this device names itself to the PC during pairing. */
+export const DEVICE_NAME = 'FreeRein Android';
+export const DEVICE_PLATFORM = 'android';
+
+/** Whether this platform can open direct LAN / private-network connections to the PC (browsers cannot: mixed content). */
+export const SUPPORTS_DIRECT_CONNECTIONS = true;
+
+/** Returns why a Relay URL cannot be used on this platform, or `null` when it can (always usable on Android). */
+export function relayUnsupportedReason(_relayUrl: string): string | null {
+  return null;
+}
+
+/** A pairing link the app was opened with that is not delivered through `Linking` (web only). */
+export function takeInitialPairingLink(): string | null {
+  return null;
+}
+
 /** Loads or creates the device's persistent X25519 + Ed25519 identity wrapped in Android Keystore. */
 export async function loadOrCreateKeystoreIdentity(crypto: NoiseCrypto): Promise<MobileDeviceIdentity> {
   const b64: string = await FreeReinKeystore.loadOrCreateIdentitySeed();
@@ -93,6 +110,9 @@ export function startLocalHostDiscovery(onDiscovered: (host: DiscoveredHost) => 
     }
   };
 }
+
+/** Platform-neutral name used by App.tsx (the web build has its own implementation). */
+export {AndroidNonVpnNetworkMonitor as PlatformNetworkMonitor};
 
 /** Android non-VPN OS network monitor backed by `FreeReinNet` ConnectivityManager callback (ADR-013). */
 export class AndroidNonVpnNetworkMonitor implements NonVpnNetworkMonitor {

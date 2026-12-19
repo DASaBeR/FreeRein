@@ -126,12 +126,34 @@ export function decodeBase64Url(encoded: string, expectedLength: number): Uint8A
   return out;
 }
 
-/** Strictly parses a `freerein://pair?...` QR URI (pairing doc section 3.1). */
+const WEB_PAIR_LINK = /^https:\/\/([A-Za-z0-9.-]+(?::\d{1,5})?)\/pair#([^#\s]+)$/;
+
+/**
+ * A pairing link in either form: the app form `freerein://pair?<query>` or the web form
+ * `https://<server>/pair#<query>` (remote access plan 11). The web form opens the browser app from a phone's camera; the
+ * fragment never reaches the server. Returns the app form, or `null` when the text is neither.
+ */
+export function normalizePairingLink(text: string): string | null {
+  const trimmed = text.trim();
+  if (trimmed.startsWith(PAIRING_URI_PREFIX)) {
+    return trimmed;
+  }
+  const web = WEB_PAIR_LINK.exec(trimmed);
+  return web ? PAIRING_URI_PREFIX + web[2] : null;
+}
+
+/** The host (and port) a web-form pairing link was issued for, or `null` for the app form / invalid links. */
+export function webPairingLinkHost(text: string): string | null {
+  return WEB_PAIR_LINK.exec(text.trim())?.[1]?.toLowerCase() ?? null;
+}
+
+/** Strictly parses a pairing QR (pairing doc section 3.1), in the app form or the web form (see {@link normalizePairingLink}). */
 export function parsePairingUri(
-  uri: string,
+  link: string,
   nowUnixSeconds: number = Math.floor(Date.now() / 1000),
 ): Result<PairingQrPayload> {
-  if (!uri || uri.length > MAX_URI_LENGTH || !uri.startsWith(PAIRING_URI_PREFIX)) {
+  const uri = link && link.length <= MAX_URI_LENGTH ? normalizePairingLink(link) : null;
+  if (!uri || uri.length > MAX_URI_LENGTH) {
     return fail(ProtocolErrorCode.MalformedFrame, 'invalid pairing URI');
   }
   const query = uri.slice(PAIRING_URI_PREFIX.length);

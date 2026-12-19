@@ -1,0 +1,6 @@
+/* Full-height root for react-native-web (kept in a file: the CSP allows no inline <style> from the HTML). */
+html, body, #root { height: 100%; margin: 0; }
+body { background: #F7F4EE; overscroll-behavior: none; }
+#root { display: flex; flex-direction: column; }
+/* On wide screens keep the phone layout readable: a centered column. */
+#root > div { width: 100%; max-width: 760px; margin: 0 auto; }
