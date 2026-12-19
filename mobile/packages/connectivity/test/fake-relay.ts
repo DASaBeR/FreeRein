@@ -63,7 +63,12 @@ export class FakeRelay {
     let onClose: ((code: number, reason: string) => void) | undefined;
     let closed = false;
     const conn: FakeConn = {
-      deliver: raw => queueMicrotask(() => !closed && onMsg?.(raw)),
+      // Like a real socket: a frame sent before the close is still delivered (the Relay sends its error reply, then
+      // closes). Checking `closed` at delivery time dropped those replies and hid the client's refusal handling.
+      deliver: raw => {
+        if (closed) return;
+        queueMicrotask(() => onMsg?.(raw));
+      },
       close: (code, reason) => {
         if (closed) return;
         closed = true;

@@ -4,6 +4,7 @@ import {
   RelayPairingError,
   SecureChannelClient,
   connectRelayWithOptionalEnroll,
+  createRuntimeWebSocketFactory,
   describeRelayFailure,
   encodeBase64Url,
   generateMobileIdentity,
@@ -13,6 +14,7 @@ import {
   pairThroughRelay,
   parsePairingUri,
   registerWithRelayAfterLocalPairing,
+  type BinarySocketFactory,
   type FrameTransport,
 } from '../src';
 import {FakeRelay, answerPings, buildPairingQr, connectFakePc, runFakePcPairing} from './fake-relay';
@@ -131,6 +133,64 @@ describe('pairing through the Relay (remote access plan 10B-2)', () => {
     expect(relay.invites.has(invite)).toBe(true);
     await client.close();
     void pc;
+  });
+
+  // Regression (2026-12-19 field test): browsers throw on WebSocket.close(1008), which replaced the Relay's refusal of an
+  // unknown device, so a new browser never enrolled and was told the server was unreachable.
+  it('a new device enrolls even when its socket throws on non-standard close codes, like a browser', async () => {
+    const relay = new FakeRelay();
+    const phone = generateMobileIdentity(nobleCrypto);
+    const invite = relay.newInvite();
+    const browserStrict: BinarySocketFactory = async url => {
+      const socket = await relay.socketFactory(url);
+      return {
+        ...socket,
+        // Over a real network the refusal message is handled before the server's close frame arrives; the in-memory
+        // relay closes synchronously, which would hide the client's own close() call.
+        onClose: h => socket.onClose((code, reason) => setTimeout(() => h(code, reason), 20)),
+        close: (code, reason) => {
+          if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+            throw new Error(`InvalidAccessError: invalid code ${code}`);
+          }
+          socket.close(code, reason);
+        },
+      };
+    };
+
+    const client = await connectRelayWithOptionalEnroll(phone, browserStrict, relay.origin, invite);
+    expect(client.state).toBe('authenticated');
+    expect(relay.devices.has(phone.deviceId)).toBe(true);
+    await client.close();
+  });
+
+  it('the runtime WebSocket wrapper only passes close codes that browsers accept', async () => {
+    const calls: Array<[number | undefined, string | undefined]> = [];
+    class StrictWebSocket {
+      binaryType = 'blob';
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: {data: unknown}) => void) | null = null;
+      onclose: ((ev: {code?: number; reason?: string}) => void) | null = null;
+      onerror: ((ev: unknown) => void) | null = null;
+      constructor(_url: string) {
+        queueMicrotask(() => this.onopen?.());
+      }
+      send(): void {}
+      close(code?: number, reason?: string): void {
+        if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+          throw new Error('InvalidAccessError');
+        }
+        calls.push([code, reason]);
+      }
+    }
+    const socket = await createRuntimeWebSocketFactory(StrictWebSocket)('wss://r.test/ws');
+    socket.close(1008, 'AUTH_FAILED');
+    socket.close(4001, 'custom');
+    socket.close(1000, '');
+    expect(calls).toEqual([
+      [1000, 'AUTH_FAILED'],
+      [4001, 'custom'],
+      [1000, ''],
+    ]);
   });
 
   it('a used or expired invite gives an actionable "new QR" message', async () => {
