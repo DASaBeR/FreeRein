@@ -331,6 +331,7 @@ When Claude Code runs in VS Code (or the CLI) and asks a question (`AskUserQuest
 - **Live view:** while Away, a `Stop` hook waits for the next browser prompt and returns `decision: "block"` with the prompt as the reason, so Claude goes on in the same VS Code panel.
 - **Stop:** the next hook call returns `continue: false`, which stops at the next tool call, not instantly.
 - If these fail, keep the current separate `claude --print --resume` path for browser prompts.
+- **Spike done 2026-12-23** (see "11C-7 result"). Live view through a Stop hook is not viable. Stop works at the next tool call.
 
 **11C-8 — Threat model.** New trust boundary "TB7: agent hooks" covering:
 - the local hook endpoint and its secret,
@@ -508,6 +509,27 @@ Not checked:
 - What Codex does when the hook times out or exits non-zero for `PermissionRequest` (undocumented). The forwarder always exits 0.
 - If the user's `config.toml` also has a `[hooks]` table, Codex warns that one layer uses both files. FreeRein doesn't check for this.
 
+### 11C-7 result (2026-12-23, spike)
+
+Setup: temporary hooks in the project's `.claude/settings.local.json` (git-ignored, removed afterwards), driven by a scratch script. They acted only on new sessions, never on the session running the spike. The user ran three prompts in new Claude Code panels in VS Code (Claude Code 2.1.316). The headless CLI could not be used because its sign-in had expired.
+
+Docs (code.claude.com/docs/en/hooks):
+- A Stop hook keeps the turn going with `decision: "block"` and a `reason`. `stop_hook_active` is true on the next stop.
+- Claude Code ends the turn after **8 continuations in a row**; the count resets when Claude calls a tool (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` raises it).
+- `continue: false` "doesn't block a PreToolUse tool call", so to block one, also return `permissionDecision: "deny"`.
+- The `Interrupt` event needs 2.1.335 and later. Its output is ignored, so it is not a control channel.
+- There is no documented way for another program to type a prompt into, or stop, a running interactive session.
+
+| Test | What happened | Verdict |
+|---|---|---|
+| **Live view:** a Stop hook queued two "phone prompts" (reply PONG1, then PONG2) | The same VS Code panel continued twice, so the mechanism works. Claude Code stored each reason as "Stop hook feedback" (`isMeta`, `rowSource: "hook"`), wrapped in a notice that text a hook only relays is data, not a message from the user. Claude replied each time that it could not tell whether the user had sent it, and did not follow it. The panel did not show the injected text. | **Not viable, by design.** A hook can't speak as the user, and making the text look more like the user would defeat a safety measure. Prompts from the browser keep the separate `claude --print --resume` path. |
+| **Stop, `continue: false` only** (PreToolUse on Bash) | The command **still ran**. Then the turn ended without the final reply. The transcript has `hook_stopped_continuation` with the stop reason; VS Code showed no message. | Not enough on its own. |
+| **Stop, `continue: false` plus `permissionDecision: "deny"`** | The command did **not** run. The panel showed "PreToolUse: Bash hook error: Stopped from FreeRein (spike)", and the turn ended with no further model call. | **Works.** Stop takes effect at Claude's next tool call. Text Claude is already writing finishes first. |
+
+What this means for FreeRein:
+- **Live view in VS Code:** dropped. The browser keeps showing the session from its transcript, and browser prompts run as a resumed headless turn (Phase 9 path).
+- **Stop from the browser:** possible. It needs a PreToolUse hook for every tool (today it matches only `AskUserQuestion`). The hook answers deny plus `continue: false` for a session the user stopped from a device. Every tool call then makes a short loopback request; if the Companion is down, Claude Code goes on as usual. Implementing it is a separate decision (proposed 11C-7b).
+
 ## Progress log
 
 | Date | Section | Result |
@@ -525,3 +547,4 @@ Not checked:
 | 2026-12-23 | 11C-4 | Tool approvals to devices and the dashboard with first-decision-wins, deny on timeout and audit (see "11C-4 result"). .NET 444/444. Live approval check blocked by auto mode; still open. |
 | 2026-12-23 | 11C-5 | Browser Away switch (new `claude.away` kind), questions across sessions, several approvals closing on decisions elsewhere, waiting badges, read-only VS Code question card (see "11C-5 result"). .NET 448/448, TS 145/145, web build clean. Phone test open. |
 | 2026-12-23 | 11C-6 | Codex approvals through a `PermissionRequest` command hook and a PowerShell forwarder; dashboard Connect card with the Codex trust step; shared settings-file helper (see "11C-6 result"). .NET 459/459. Live: forwarder reached a throwaway Companion via cmd and a direct launch. Real Codex session open. |
+| 2026-12-23 | 11C-7 | Spike in VS Code: a Stop hook can keep a turn going, but Claude rightly treats the injected text as data, so live view through hooks is dropped. Stop works at the next tool call with PreToolUse deny plus `continue: false` (see "11C-7 result"). Temporary hooks removed. |
