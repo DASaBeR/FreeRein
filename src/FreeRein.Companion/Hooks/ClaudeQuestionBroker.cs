@@ -9,21 +9,6 @@ using FreeRein.Connectivity.Security;
 
 namespace FreeRein.Companion.Hooks;
 
-/// <summary>
-/// Whether Claude Code's questions go to the user's devices (Phase 11C, decision D11C-4 "Away"). Off by default.
-/// 11C-2 keeps it in memory behind a local API; 11C-3 adds the switch to the browser and the dashboard and remembers it.
-/// </summary>
-public sealed class ClaudeForwardingSwitch
-{
-    private volatile bool away;
-
-    /// <summary>True while the user is away: questions go to their devices instead of VS Code.</summary>
-    public bool IsAway => away;
-
-    /// <summary>Turns forwarding on or off.</summary>
-    public void Set(bool value) => away = value;
-}
-
 /// <summary>Sends question cards and their state changes to one paired device.</summary>
 public interface IClaudeQuestionNotifier
 {
@@ -55,8 +40,10 @@ public sealed class PeerStreamQuestionNotifier(PeerStreamBridge streamBridge) : 
 /// <item>Only for sessions whose folder is inside an approved workspace, and only to paired, unrevoked devices whose
 /// policy allows reading sessions in that workspace. Without such a device, VS Code asks as usual.</item>
 /// <item>The hook call returns once every question of the call has an answer. If the hook request is dropped
-/// (for example the turn is interrupted), the cards are cancelled. When <c>maxWait</c> runs out, Claude is told the
+/// (for example the turn is interrupted), the cards are cancelled. When the wait runs out, Claude is told the
 /// question is still open and should be asked again (decision D11C-3).</item>
+/// <item>Open cards are sent again when a device reconnects, and are shown in the dashboard (11C-3). "Answer in VS Code
+/// instead", or turning Away off, releases them: the hook returns no decision and VS Code shows its own dialog.</item>
 /// </list>
 /// </remarks>
 public sealed class ClaudeQuestionBroker : IDisposable
@@ -74,9 +61,11 @@ public sealed class ClaudeQuestionBroker : IDisposable
     private readonly IPairPolicyStore policies;
     private readonly IClaudeQuestionNotifier notifier;
     private readonly ClaudeForwardingSwitch forwarding;
-    private readonly TimeSpan maxWait;
+    private readonly TimeSpan? maxWait;
     private readonly TimeProvider timeProvider;
+    private readonly IClaudeDesktopAlert desktopAlert;
     private readonly ConcurrentDictionary<string, PendingSet> byQuestionId = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, PendingSet> bySetId = new(StringComparer.Ordinal);
 
     /// <summary>Creates the broker.</summary>
     public ClaudeQuestionBroker(
@@ -86,8 +75,9 @@ public sealed class ClaudeQuestionBroker : IDisposable
         IPairPolicyStore policies,
         IClaudeQuestionNotifier notifier,
         ClaudeForwardingSwitch forwarding,
-        TimeSpan maxWait,
-        TimeProvider? timeProvider = null)
+        TimeSpan? maxWait = null,
+        TimeProvider? timeProvider = null,
+        IClaudeDesktopAlert? desktopAlert = null)
     {
         ArgumentNullException.ThrowIfNull(tracker);
         ArgumentNullException.ThrowIfNull(projects);
@@ -95,7 +85,11 @@ public sealed class ClaudeQuestionBroker : IDisposable
         ArgumentNullException.ThrowIfNull(policies);
         ArgumentNullException.ThrowIfNull(notifier);
         ArgumentNullException.ThrowIfNull(forwarding);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxWait, TimeSpan.Zero);
+        if (maxWait is { } fixedWait)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(fixedWait, TimeSpan.Zero);
+        }
+
         this.tracker = tracker;
         this.projects = projects;
         this.pairs = pairs;
@@ -104,7 +98,9 @@ public sealed class ClaudeQuestionBroker : IDisposable
         this.forwarding = forwarding;
         this.maxWait = maxWait;
         this.timeProvider = timeProvider ?? TimeProvider.System;
+        this.desktopAlert = desktopAlert ?? new NoDesktopAlert();
         tracker.Answered += OnAnswered;
+        forwarding.Changed += OnForwardingChanged;
     }
 
     /// <summary>True when <paramref name="questionId"/> is a card this broker is waiting on.</summary>
@@ -113,6 +109,59 @@ public sealed class ClaudeQuestionBroker : IDisposable
     /// <summary>The workspace of a card this broker is waiting on, for the per-device check.</summary>
     public string? ProjectIdFor(string questionId) =>
         byQuestionId.TryGetValue(questionId, out PendingSet? set) ? set.ProjectId : null;
+
+    /// <summary>The question sets that are waiting for an answer, oldest first, for the dashboard.</summary>
+    public IReadOnlyList<ClaudeOpenQuestionSet> ListOpen() =>
+        bySetId.Values
+            .OrderBy(s => s.AskedAt)
+            .Select(s => new ClaudeOpenQuestionSet(
+                s.Mapped.SetId,
+                s.SessionId,
+                s.ProjectId,
+                s.AskedAt,
+                s.WaitsUntil,
+                s.Mapped.Questions.Select(q => tracker.Get(q.Question.QuestionId) ?? q.Question).ToList()))
+            .ToList();
+
+    /// <summary>
+    /// "Answer in VS Code instead": stops waiting on <paramref name="setId"/>, so the hook returns no decision and
+    /// VS Code shows its own dialog. Returns false when the set is not open.
+    /// </summary>
+    public bool Release(string setId)
+    {
+        if (!bySetId.TryGetValue(setId, out PendingSet? set))
+        {
+            return false;
+        }
+
+        return set.Released.TrySetResult();
+    }
+
+    /// <summary>
+    /// Sends the open cards again to a device that has just connected, if it may answer them. A device paired after the
+    /// question was asked gets it too.
+    /// </summary>
+    public async Task RedeliverAsync(string peerDeviceId, CancellationToken cancellationToken = default)
+    {
+        foreach (PendingSet set in bySetId.Values.OrderBy(s => s.AskedAt).ToList())
+        {
+            IReadOnlyList<string> allowed = await AuthorizedDevicesAsync(set.ProjectId, cancellationToken).ConfigureAwait(false);
+            if (!allowed.Contains(peerDeviceId, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            set.AddRecipient(peerDeviceId);
+            foreach (ClaudeMappedQuestion q in set.Mapped.Questions)
+            {
+                AgentQuestion? card = tracker.Get(q.Question.QuestionId);
+                if (card is { Status: "pending" })
+                {
+                    await notifier.PushQuestionAsync(peerDeviceId, card, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+    }
 
     /// <summary>
     /// Handles a <c>PreToolUse</c> hook call for <c>AskUserQuestion</c>. Returns the hook response JSON, or
@@ -156,12 +205,16 @@ public sealed class ClaudeQuestionBroker : IDisposable
             return null;
         }
 
-        var set = new PendingSet(mapped, project.ProjectId, sessionId, recipients, toolInput.Clone());
+        TimeSpan wait = maxWait ?? forwarding.Wait;
+        DateTimeOffset askedAt = timeProvider.GetUtcNow();
+        var set = new PendingSet(mapped, project.ProjectId, sessionId, recipients, toolInput.Clone(), askedAt, askedAt + wait);
         foreach (ClaudeMappedQuestion q in mapped.Questions)
         {
             tracker.TryRegister(q.Question, TrackerOwner);
             byQuestionId[q.Question.QuestionId] = set;
         }
+
+        bySetId[mapped.SetId] = set;
 
         try
         {
@@ -173,11 +226,23 @@ public sealed class ClaudeQuestionBroker : IDisposable
                 }
             }
 
-            Task timeout = Task.Delay(maxWait, timeProvider, cancellationToken);
-            Task finished = await Task.WhenAny(set.Completion.Task, timeout).ConfigureAwait(false);
+            if (forwarding.PcNotifications)
+            {
+                AgentQuestion first = mapped.Questions[0].Question;
+                desktopAlert.ShowQuestion(first.TabLabel, first.Prompt);
+            }
+
+            Task timeout = Task.Delay(wait, timeProvider, cancellationToken);
+            Task finished = await Task.WhenAny(set.Completion.Task, set.Released.Task, timeout).ConfigureAwait(false);
             if (finished == set.Completion.Task)
             {
                 return BuildAllow(set);
+            }
+
+            if (finished == set.Released.Task)
+            {
+                await EndAllAsync(set, "cancelled", "Moved to VS Code.").ConfigureAwait(false);
+                return null;
             }
 
             if (cancellationToken.IsCancellationRequested)
@@ -191,6 +256,7 @@ public sealed class ClaudeQuestionBroker : IDisposable
         }
         finally
         {
+            bySetId.TryRemove(mapped.SetId, out _);
             foreach (ClaudeMappedQuestion q in mapped.Questions)
             {
                 byQuestionId.TryRemove(q.Question.QuestionId, out _);
@@ -199,7 +265,25 @@ public sealed class ClaudeQuestionBroker : IDisposable
     }
 
     /// <inheritdoc />
-    public void Dispose() => tracker.Answered -= OnAnswered;
+    public void Dispose()
+    {
+        tracker.Answered -= OnAnswered;
+        forwarding.Changed -= OnForwardingChanged;
+    }
+
+    // Away off: the user is back at the PC, so every open question moves to VS Code (decision D11C-4).
+    private void OnForwardingChanged(bool away)
+    {
+        if (away)
+        {
+            return;
+        }
+
+        foreach (PendingSet set in bySetId.Values)
+        {
+            set.Released.TrySetResult();
+        }
+    }
 
     private void OnAnswered(AgentQuestion question, QuestionAnswerPayload payload)
     {
@@ -222,7 +306,7 @@ public sealed class ClaudeQuestionBroker : IDisposable
         }
 
         // Every device that showed the card closes it.
-        foreach (string peer in set.Recipients)
+        foreach (string peer in set.RecipientsSnapshot())
         {
             _ = notifier.PushStateAsync(peer, question.QuestionId, set.SessionId, "answered", question.AnsweredSummary, CancellationToken.None).AsTask();
         }
@@ -242,7 +326,7 @@ public sealed class ClaudeQuestionBroker : IDisposable
                 continue;
             }
 
-            foreach (string peer in set.Recipients)
+            foreach (string peer in set.RecipientsSnapshot())
             {
                 await notifier.PushStateAsync(peer, q.Question.QuestionId, set.SessionId, status, message, CancellationToken.None).ConfigureAwait(false);
             }
@@ -338,15 +422,23 @@ public sealed class ClaudeQuestionBroker : IDisposable
         string projectId,
         string sessionId,
         IReadOnlyList<string> recipients,
-        JsonElement toolInput)
+        JsonElement toolInput,
+        DateTimeOffset askedAt,
+        DateTimeOffset waitsUntil)
     {
+        private readonly HashSet<string> recipients = new(recipients, StringComparer.Ordinal);
+
         public ClaudeQuestionSet Mapped { get; } = mapped;
 
         public string ProjectId { get; } = projectId;
 
         public string SessionId { get; } = sessionId;
 
-        public IReadOnlyList<string> Recipients { get; } = recipients;
+        public DateTimeOffset AskedAt { get; } = askedAt;
+
+        public DateTimeOffset WaitsUntil { get; } = waitsUntil;
+
+        public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public JsonElement ToolInput { get; } = toolInput;
 
@@ -355,5 +447,36 @@ public sealed class ClaudeQuestionBroker : IDisposable
         public Dictionary<string, string> Answers { get; } = new(StringComparer.Ordinal);
 
         public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void AddRecipient(string peerDeviceId)
+        {
+            lock (Gate)
+            {
+                recipients.Add(peerDeviceId);
+            }
+        }
+
+        public IReadOnlyList<string> RecipientsSnapshot()
+        {
+            lock (Gate)
+            {
+                return [.. recipients];
+            }
+        }
     }
 }
+
+/// <summary>A question set that is waiting for an answer, as the dashboard shows it.</summary>
+/// <param name="SetId">The set id (<c>cq-…</c>), used by "Answer in VS Code instead".</param>
+/// <param name="SessionId">The Claude Code session.</param>
+/// <param name="ProjectId">The approved workspace.</param>
+/// <param name="AskedAt">When Claude asked.</param>
+/// <param name="WaitsUntil">When Claude is told the question is still open.</param>
+/// <param name="Questions">The cards, with their current status.</param>
+public sealed record ClaudeOpenQuestionSet(
+    string SetId,
+    string SessionId,
+    string ProjectId,
+    DateTimeOffset AskedAt,
+    DateTimeOffset WaitsUntil,
+    IReadOnlyList<AgentQuestion> Questions);

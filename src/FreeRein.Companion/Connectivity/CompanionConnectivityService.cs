@@ -52,8 +52,11 @@ public sealed class CompanionOptions
     /// </summary>
     public string? ClaudeSettingsPath { get; set; }
 
-    /// <summary>How long Claude Code's hooks wait for an answer from the user's devices, in seconds. Default 3600.</summary>
-    public int ClaudeHookTimeoutSeconds { get; set; } = 3600;
+    /// <summary>
+    /// How long Claude Code waits for an answer from the user's devices, in minutes, until the user picks a wait in the
+    /// dashboard (5–180). Default 60 (decision D11C-3).
+    /// </summary>
+    public int ClaudeDefaultWaitMinutes { get; set; } = 60;
 
     /// <summary>Optional path override for the OpenAI Codex CLI binary.</summary>
     public string? CodexExecutable { get; set; }

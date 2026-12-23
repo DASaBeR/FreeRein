@@ -51,15 +51,15 @@ public sealed class ClaudeHookInstaller
     /// <summary>Path of the approval hook endpoint.</summary>
     public const string PermissionRequestPath = "/hooks/claude/permission-request";
 
-    private const string QuestionStatusMessage = "FreeRein: waiting for your answer";
-    private const string ApprovalStatusMessage = "FreeRein: waiting for your decision";
+    private const string QuestionStatusMessage = "FreeRein: answer on your phone or in the FreeRein dashboard";
+    private const string ApprovalStatusMessage = "FreeRein: decide on your phone or in the FreeRein dashboard";
 
     private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
 
     private readonly string settingsPath;
     private readonly int port;
     private readonly ClaudeHookSecretStore secretStore;
-    private readonly int timeoutSeconds;
+    private readonly Func<int> timeoutSeconds;
     private readonly TimeProvider timeProvider;
     private readonly object gate = new();
 
@@ -75,16 +75,38 @@ public sealed class ClaudeHookInstaller
         ClaudeHookSecretStore secretStore,
         int timeoutSeconds = 3600,
         TimeProvider? timeProvider = null)
+        : this(settingsPath, port, secretStore, ConstantTimeout(timeoutSeconds), timeProvider)
+    {
+    }
+
+    /// <summary>Creates an installer whose timeout follows the user's chosen wait.</summary>
+    /// <param name="settingsPath">The Claude Code settings file, normally <c>~/.claude/settings.json</c>.</param>
+    /// <param name="port">The Companion's loopback dashboard port that serves the hook endpoints.</param>
+    /// <param name="secretStore">Source of the hook secret.</param>
+    /// <param name="timeoutSeconds">Reads the current timeout; a change marks installed hooks as outdated.</param>
+    /// <param name="timeProvider">Clock for backup names.</param>
+    public ClaudeHookInstaller(
+        string settingsPath,
+        int port,
+        ClaudeHookSecretStore secretStore,
+        Func<int> timeoutSeconds,
+        TimeProvider? timeProvider = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(settingsPath);
         ArgumentNullException.ThrowIfNull(secretStore);
+        ArgumentNullException.ThrowIfNull(timeoutSeconds);
         ArgumentOutOfRangeException.ThrowIfLessThan(port, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(timeoutSeconds, 1);
         this.settingsPath = settingsPath;
         this.port = port;
         this.secretStore = secretStore;
         this.timeoutSeconds = timeoutSeconds;
         this.timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    private static Func<int> ConstantTimeout(int seconds)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(seconds, 1);
+        return () => seconds;
     }
 
     /// <summary>The default settings file: <c>%USERPROFILE%\.claude\settings.json</c>.</summary>
@@ -280,7 +302,7 @@ public sealed class ClaudeHookInstaller
         && ReadString(hook, "url") == Url(path)
         && hook["headers"] is JsonObject headers
         && ReadString(headers, TokenHeader) == secretStore.GetOrCreate()
-        && (hook["timeout"] as JsonValue)?.TryGetValue(out int t) == true && t == timeoutSeconds;
+        && (hook["timeout"] as JsonValue)?.TryGetValue(out int t) == true && t == timeoutSeconds();
 
     // Removes every FreeRein hook, then any group, event list or hooks object that became empty because of it.
     private static bool RemoveOurs(JsonObject root)
@@ -392,7 +414,7 @@ public sealed class ClaudeHookInstaller
             ["type"] = "http",
             ["url"] = Url(path),
             ["headers"] = new JsonObject { [TokenHeader] = secretStore.GetOrCreate() },
-            ["timeout"] = timeoutSeconds,
+            ["timeout"] = timeoutSeconds(),
             ["statusMessage"] = statusMessage,
         });
         return group;

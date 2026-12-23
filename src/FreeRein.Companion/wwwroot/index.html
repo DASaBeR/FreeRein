@@ -62,6 +62,13 @@
       </nav>
 
       <main class="main-content" id="mainContent">
+        <!-- Claude Code questions waiting in a hook (Phase 11C-3): shown in every view while Away is on -->
+        <section class="card" id="claude-questions" aria-label="Claude Code is waiting for your answer" style="display:none;margin-bottom:16px;border-inline-start:4px solid var(--coral);">
+          <h3 style="margin-top:0;">Claude Code is waiting for you <span class="pill coral" id="claudeQuestionsPill"></span></h3>
+          <p class="muted" style="margin-top:0;">Answer here or on your phone. The first answer counts.</p>
+          <div id="claudeQuestionsList"></div>
+        </section>
+
         <!-- Contextual First-Run Onboarding Checklist -->
         <section class="onboarding-card" id="onboardingCard" aria-label="Quick setup checklist">
           <div class="onboarding-header">
@@ -282,6 +289,7 @@
             <h3>Claude Code questions &amp; approvals <span class="pill" id="claudeHooksPill">Checking…</span></h3>
             <p class="muted" style="margin-top:0;">Lets you answer Claude Code's questions and tool approvals from your phone or browser. FreeRein adds two hooks to your Claude Code settings; your other settings and hooks stay as they are, and a backup is saved first.</p>
             <div id="claudeHooksDetails"></div>
+            <div id="claudeAwayDetails" style="margin-top:14px;"></div>
             <div id="claudeHooksFeedback" aria-live="polite"></div>
           </section>
 

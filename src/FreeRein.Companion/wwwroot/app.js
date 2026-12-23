@@ -94,7 +94,7 @@
   }
 
   async function refreshAll() {
-    const [diagR, pairsR, polR, projR, bridgeSessR, bridgeProvR, sasR, auditR, relayR, hooksR] = await Promise.all([
+    const [diagR, pairsR, polR, projR, bridgeSessR, bridgeProvR, sasR, auditR, relayR, hooksR, awayR, cqR] = await Promise.all([
       fetchJson('/api/diagnostics'),
       fetchJson('/api/pairs'),
       fetchJson('/api/policies'),
@@ -105,6 +105,8 @@
       fetchJson('/api/audit?limit=80'),
       fetchJson('/api/relay'),
       fetchJson('/api/hooks/claude'),
+      fetchJson('/api/hooks/claude/away'),
+      fetchJson('/api/hooks/claude/questions'),
     ]);
 
     if (diagR.ok) state.diag = diagR.data;
@@ -117,6 +119,8 @@
     if (auditR.ok) state.audit = auditR.data || [];
     if (relayR.ok) state.relay = relayR.data;
     if (hooksR.ok) state.claudeHooks = hooksR.data;
+    if (awayR.ok) state.claudeAway = awayR.data;
+    if (cqR.ok) state.claudeQuestions = cqR.data || [];
 
     renderTopBar();
     renderOnboarding();
@@ -124,6 +128,8 @@
     renderDevicesAndPolicy();
     renderRelay();
     renderClaudeHooks();
+    renderClaudeAway();
+    renderClaudeQuestions();
     renderProjectsAndProviders();
     renderConnectivity();
     renderAudit();
@@ -600,6 +606,202 @@
   }
 
   function installClaudeHooks() { return changeClaudeHooks('install'); }
+
+  // ---- Away switch and "Claude is waiting" panel (Phase 11C-3) ----
+
+  // A value for an inline handler: a JSON string literal, entity-escaped for the attribute.
+  function jsArg(value) { return esc(JSON.stringify(String(value))); }
+
+  function renderClaudeAway() {
+    const a = state.claudeAway;
+    const el = document.getElementById('claudeAwayDetails');
+    if (!a || !el) return;
+    // Rebuild only on change, so a wait being typed is not wiped by the 3-second refresh.
+    const signature = JSON.stringify([a, !!state.claudeAwayBusy, state.claudeHooks && state.claudeHooks.state]);
+    if (signature === state.claudeAwaySignature) return;
+    state.claudeAwaySignature = signature;
+    const busy = state.claudeAwayBusy ? 'disabled' : '';
+    const outdated = state.claudeHooks && state.claudeHooks.state === 'outdated'
+      ? '<div class="q-feedback info">The wait changed: click "Update Claude Code connection" so Claude Code uses it.</div>'
+      : '';
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <strong>I'm away</strong>
+        <span class="pill ${a.away ? 'coral' : ''}">${a.away ? 'On: questions go to your phone and this dashboard' : 'Off: VS Code asks as usual'}</span>
+        <button class="btn ${a.away ? 'btn-ghost' : ''}" onclick="setClaudeAway({ away: ${a.away ? 'false' : 'true'} })" ${busy}>${a.away ? "I'm back" : "I'm away"}</button>
+      </div>
+      <div class="btn-row" style="margin-top:10px;align-items:center;flex-wrap:wrap;">
+        <label for="claudeWaitMinutes">Wait for an answer</label>
+        <input id="claudeWaitMinutes" type="number" min="${a.minWaitMinutes}" max="${a.maxWaitMinutes}" value="${a.waitMinutes}" style="width:80px;" ${busy} />
+        <span class="muted">minutes, then Claude is told the question is still open and asks again on your next message.</span>
+        <button class="btn btn-ghost btn-sm" onclick="saveClaudeWait()" ${busy}>Save</button>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;margin-top:10px;">
+        <input type="checkbox" ${a.pcNotifications ? 'checked' : ''} onchange="setClaudeAway({ pcNotifications: this.checked })" ${busy} />
+        Show a Windows notification on this PC when Claude asks while I'm away
+      </label>
+      ${outdated}`;
+  }
+
+  async function setClaudeAway(change) {
+    if (state.claudeAwayBusy) return;
+    state.claudeAwayBusy = true;
+    renderClaudeAway();
+    try {
+      const res = await fetchJson('/api/hooks/claude/away', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(change),
+      });
+      if (res.ok) state.claudeAway = res.data;
+      else showToast('Could not save the change');
+    } finally {
+      state.claudeAwayBusy = false;
+      await refreshAll();
+    }
+  }
+
+  function saveClaudeWait() {
+    const input = document.getElementById('claudeWaitMinutes');
+    const minutes = parseInt(input && input.value, 10);
+    if (!Number.isFinite(minutes)) return;
+    return setClaudeAway({ waitMinutes: minutes });
+  }
+
+  // Drafts survive the 3-second refresh; the panel is only rebuilt when the questions or a draft change.
+  state.cqDrafts = state.cqDrafts || {};
+  state.cqTabs = state.cqTabs || {};
+  state.cqFeedback = state.cqFeedback || {};
+
+  function cqDraft(questionId) {
+    if (!state.cqDrafts[questionId]) state.cqDrafts[questionId] = { selected: [], other: false, text: '' };
+    return state.cqDrafts[questionId];
+  }
+
+  function renderClaudeQuestions(force) {
+    const card = document.getElementById('claude-questions');
+    const list = document.getElementById('claudeQuestionsList');
+    const pill = document.getElementById('claudeQuestionsPill');
+    if (!card || !list) return;
+    const sets = state.claudeQuestions || [];
+    const signature = JSON.stringify(sets.map(s => [s.setId, s.questions.map(q => q.status)]));
+    if (!force && signature === state.cqSignature) return;
+    state.cqSignature = signature;
+
+    if (sets.length === 0) {
+      card.style.display = 'none';
+      list.innerHTML = '';
+      return;
+    }
+    card.style.display = '';
+    const open = sets.reduce((n, s) => n + s.questions.filter(q => q.status === 'pending').length, 0);
+    if (pill) pill.textContent = `${open} open`;
+
+    list.innerHTML = sets.map(set => {
+      const tabIdx = Math.min(state.cqTabs[set.setId] || 0, set.questions.length - 1);
+      const tabs = set.questions.length > 1
+        ? `<div class="question-tablist" role="tablist">${set.questions.map((q, i) => `
+            <button class="q-tab" role="tab" aria-selected="${i === tabIdx}" onclick="selectClaudeTab(${jsArg(set.setId)}, ${i})">
+              <span class="q-dot ${esc(q.status)}"></span>${esc(q.tabLabel)}
+            </button>`).join('')}</div>`
+        : '';
+      const q = set.questions[tabIdx];
+      const until = new Date(set.waitsUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      return `
+        <div style="padding:12px 0;border-top:1px solid var(--border);">
+          <div class="muted" style="margin-bottom:8px;">Workspace <strong>${esc(set.projectId)}</strong> · waits until ${esc(until)}</div>
+          ${tabs}
+          ${renderClaudeQuestion(q)}
+          <div class="btn-row" style="margin-top:10px;">
+            <button class="btn btn-ghost btn-sm" onclick="releaseClaudeQuestions(${jsArg(set.setId)})">Answer in VS Code instead</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  function renderClaudeQuestion(q) {
+    const qid = esc(q.questionId);
+    const qa = jsArg(q.questionId);
+    if (q.status !== 'pending') {
+      return `<p class="q-prompt">${esc(q.prompt)}</p><div class="q-feedback success">Answered${q.answeredSummary ? `: ${esc(q.answeredSummary)}` : ''}</div>`;
+    }
+    const d = cqDraft(q.questionId);
+    const multi = q.inputMode === 'multiple';
+    const type = multi ? 'checkbox' : 'radio';
+    const options = q.options.map(o => {
+      const sel = d.selected.includes(o.id);
+      return `
+        <label class="q-option ${o.isRecommended ? 'recommended' : ''} ${sel ? 'selected' : ''}">
+          <input type="${type}" name="cq-${qid}" ${sel ? 'checked' : ''} onchange="toggleClaudeOption(${qa}, ${jsArg(o.id)}, ${multi})" />
+          <div class="q-option-main">
+            <div class="q-option-head">${esc(o.label)}${o.isRecommended ? ' <span class="pill jade">Recommended</span>' : ''}</div>
+            ${o.description ? `<div class="q-option-desc">${esc(o.description)}</div>` : ''}
+          </div>
+        </label>`;
+    }).join('');
+    const other = q.allowOther ? `
+        <label class="q-option ${d.other ? 'selected' : ''}">
+          <input type="${type}" name="cq-${qid}" ${d.other ? 'checked' : ''} onchange="toggleClaudeOther(${qa}, ${multi})" />
+          <div class="q-option-main"><div class="q-option-head">${esc(q.otherLabel || 'Other')}</div>
+            ${d.other ? `<div class="q-other-box"><input type="text" style="width:100%;" placeholder="Type your answer" value="${esc(d.text)}" oninput="setClaudeOtherText(${qa}, this.value)" /></div>` : ''}
+          </div>
+        </label>` : '';
+    const fb = state.cqFeedback[q.questionId];
+    return `
+      <p class="q-prompt">${esc(q.prompt)}</p>
+      <div class="muted">${multi ? 'Choose one or more.' : 'Choose one.'}</div>
+      <div class="q-options">${options}${other}</div>
+      <button class="btn" onclick="submitClaudeAnswer(${qa})">Send answer</button>
+      ${fb ? `<div class="q-feedback ${fb.ok ? 'success' : 'error'}">${esc(fb.text)}</div>` : ''}`;
+  }
+
+  function selectClaudeTab(setId, idx) { state.cqTabs[setId] = idx; renderClaudeQuestions(true); }
+
+  function toggleClaudeOption(questionId, optionId, multi) {
+    const d = cqDraft(questionId);
+    if (multi) {
+      d.selected = d.selected.includes(optionId) ? d.selected.filter(x => x !== optionId) : [...d.selected, optionId];
+    } else {
+      d.selected = [optionId];
+      d.other = false;
+    }
+    renderClaudeQuestions(true);
+  }
+
+  function toggleClaudeOther(questionId, multi) {
+    const d = cqDraft(questionId);
+    d.other = multi ? !d.other : true;
+    if (!multi) d.selected = [];
+    renderClaudeQuestions(true);
+  }
+
+  function setClaudeOtherText(questionId, text) { cqDraft(questionId).text = text; }
+
+  async function submitClaudeAnswer(questionId) {
+    const d = cqDraft(questionId);
+    if (d.selected.length === 0 && !(d.other && d.text.trim())) {
+      state.cqFeedback[questionId] = { ok: false, text: 'Choose an option or type your answer.' };
+      renderClaudeQuestions(true);
+      return;
+    }
+    const res = await fetchJson(`/api/questions/${encodeURIComponent(questionId)}/answer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ selectedOptionIds: d.selected, otherSelected: d.other, customText: d.other ? d.text : null }),
+    });
+    state.cqFeedback[questionId] = res.ok
+      ? { ok: true, text: 'Sent to Claude.' }
+      : { ok: false, text: (res.data && res.data.error) || 'Could not send the answer.' };
+    if (res.ok) delete state.cqDrafts[questionId];
+    await refreshAll();
+    renderClaudeQuestions(true);
+  }
+
+  async function releaseClaudeQuestions(setId) {
+    const res = await fetchJson(`/api/hooks/claude/questions/${encodeURIComponent(setId)}/release`, { method: 'POST' });
+    showToast(res.ok ? 'Moved to VS Code: answer it there' : ((res.data && res.data.error) || 'Could not move the question'));
+    await refreshAll();
+  }
 
   async function uninstallClaudeHooks() {
     if (!window.confirm('Disconnect Claude Code? Its questions and tool approvals will only be asked in VS Code again.')) return;
@@ -1087,6 +1289,14 @@
     forgetRelay,
     installClaudeHooks,
     uninstallClaudeHooks,
+    setClaudeAway,
+    saveClaudeWait,
+    selectClaudeTab,
+    toggleClaudeOption,
+    toggleClaudeOther,
+    setClaudeOtherText,
+    submitClaudeAnswer,
+    releaseClaudeQuestions,
     resolveSas,
     editDevicePolicy,
     loadSelectedDevicePolicy,

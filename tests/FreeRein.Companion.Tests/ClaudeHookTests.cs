@@ -284,6 +284,110 @@ public sealed class ClaudeHookTests : IDisposable
         Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
     }
 
+    // ---------- 11C-3: Away switch, wait, dashboard API ----------
+
+    [Fact]
+    public void Forwarding_choices_are_remembered_and_the_wait_is_clamped()
+    {
+        string data = Path.Combine(tempDir, "data");
+        var first = new ClaudeForwardingSwitch(data);
+        Assert.False(first.IsAway);
+        Assert.Equal(ClaudeForwardingSwitch.DefaultWaitMinutes, first.WaitMinutes);
+        Assert.True(first.PcNotifications);
+        var changes = new List<bool>();
+        first.Changed += changes.Add;
+
+        first.Set(true);
+        first.SetWaitMinutes(1);
+        first.SetPcNotifications(false);
+        first.Set(true); // no change, no event
+
+        Assert.Equal([true, true, true], changes);
+        Assert.Equal(ClaudeForwardingSwitch.MinWaitMinutes, first.WaitMinutes);
+        var second = new ClaudeForwardingSwitch(data);
+        Assert.True(second.IsAway);
+        Assert.Equal(ClaudeForwardingSwitch.MinWaitMinutes, second.WaitMinutes);
+        Assert.False(second.PcNotifications);
+        second.SetWaitMinutes(10_000);
+        Assert.Equal(ClaudeForwardingSwitch.MaxWaitMinutes, second.WaitMinutes);
+        Assert.Equal((ClaudeForwardingSwitch.MaxWaitMinutes * 60) + ClaudeForwardingSwitch.HookTimeoutMarginSeconds, second.HookTimeoutSeconds);
+    }
+
+    [Fact]
+    public void A_damaged_choices_file_falls_back_to_away_off()
+    {
+        string data = Path.Combine(tempDir, "data");
+        Directory.CreateDirectory(Path.Combine(data, "hooks"));
+        File.WriteAllText(Path.Combine(data, "hooks", "claude-forwarding.json"), "{ not json");
+
+        var sw = new ClaudeForwardingSwitch(data, defaultWaitMinutes: 30);
+
+        Assert.False(sw.IsAway);
+        Assert.Equal(30, sw.WaitMinutes);
+    }
+
+    [Fact]
+    public void Changing_the_wait_marks_the_hooks_outdated_until_updated()
+    {
+        var sw = new ClaudeForwardingSwitch();
+        var installer = new ClaudeHookInstaller(SettingsPath, 47322, new ClaudeHookSecretStore(Path.Combine(tempDir, "data")), () => sw.HookTimeoutSeconds);
+        installer.Install();
+        Assert.Equal(ClaudeHookState.Installed, installer.GetStatus().State);
+        Assert.Equal(sw.HookTimeoutSeconds, (int)ReadSettings()["hooks"]!["PreToolUse"]![0]!["hooks"]![0]!["timeout"]!);
+
+        sw.SetWaitMinutes(15);
+
+        Assert.Equal(ClaudeHookState.Outdated, installer.GetStatus().State);
+        installer.Install();
+        Assert.Equal(ClaudeHookState.Installed, installer.GetStatus().State);
+        Assert.Equal((15 * 60) + 60, (int)ReadSettings()["hooks"]!["PermissionRequest"]![0]!["hooks"]![0]!["timeout"]!);
+    }
+
+    [Fact]
+    public void Toast_text_is_escaped_and_opens_the_dashboard()
+    {
+        string xml = WindowsToastAlert.BuildToastXml("<Next>", "Pick \"A\" & 'B' " + new string('x', 300), 47322);
+
+        var doc = new System.Xml.XmlDocument();
+        doc.LoadXml(xml); // well-formed despite the markup characters
+        Assert.Equal("http://127.0.0.1:47322/#claude-questions", doc.DocumentElement!.GetAttribute("launch"));
+        System.Xml.XmlNodeList texts = doc.GetElementsByTagName("text");
+        Assert.Equal("Claude Code is waiting: <Next>", texts[0]!.InnerText);
+        Assert.StartsWith("Pick \"A\" & 'B' ", texts[1]!.InnerText, StringComparison.Ordinal);
+        Assert.EndsWith("…", texts[1]!.InnerText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Dashboard_api_saves_away_wait_and_notification_and_lists_no_questions()
+    {
+        await using (var factory = new HookTestFactory(tempDir, SettingsPath))
+        {
+            using HttpClient http = factory.CreateClient();
+            JsonNode initial = JsonNode.Parse(await http.GetStringAsync("/api/hooks/claude/away"))!;
+            Assert.False((bool)initial["away"]!);
+            Assert.Equal(60, (int)initial["waitMinutes"]!);
+
+            using HttpResponseMessage set = await http.PostAsync("/api/hooks/claude/away", Json("""{"away":true,"waitMinutes":20}"""));
+            Assert.Equal(HttpStatusCode.OK, set.StatusCode);
+            using HttpResponseMessage partial = await http.PostAsync("/api/hooks/claude/away", Json("""{"pcNotifications":false}"""));
+            JsonNode after = JsonNode.Parse(await partial.Content.ReadAsStringAsync())!;
+            Assert.True((bool)after["away"]!);
+            Assert.Equal(20, (int)after["waitMinutes"]!);
+            Assert.False((bool)after["pcNotifications"]!);
+
+            Assert.Equal("[]", await http.GetStringAsync("/api/hooks/claude/questions"));
+            using HttpResponseMessage release = await http.PostAsync("/api/hooks/claude/questions/cq-unknown/release", content: null);
+            Assert.Equal(HttpStatusCode.NotFound, release.StatusCode);
+        }
+
+        // A restarted Companion remembers the choices.
+        await using var restarted = new HookTestFactory(tempDir, SettingsPath);
+        using HttpClient http2 = restarted.CreateClient();
+        JsonNode remembered = JsonNode.Parse(await http2.GetStringAsync("/api/hooks/claude/away"))!;
+        Assert.True((bool)remembered["away"]!);
+        Assert.Equal(20, (int)remembered["waitMinutes"]!);
+    }
+
     // ---------- helpers ----------
 
     private ClaudeHookInstaller NewInstaller(int port = 47322) =>

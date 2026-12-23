@@ -233,6 +233,105 @@ public sealed class ClaudeQuestionTests : IDisposable
         Assert.Equal("answered", h.Tracker.Get(cards[0].QuestionId)!.Status);
     }
 
+    // ---------- 11C-3: waiting behaviour ----------
+
+    [Fact]
+    public async Task Answer_in_vs_code_instead_releases_the_hook_without_a_decision()
+    {
+        await using Harness h = await Harness.CreateAsync(this);
+        Task<string?> call = h.Broker.HandlePreToolUseAsync(HookInput(workspace), CancellationToken.None);
+        IReadOnlyList<AgentQuestion> cards = await h.Notifier.WaitForQuestionsAsync(2);
+        string setId = SetIdOf(cards[0]);
+
+        Assert.True(h.Broker.Release(setId));
+
+        Assert.Null(await call);
+        Assert.All(cards, c => Assert.Equal("cancelled", h.Tracker.Get(c.QuestionId)!.Status));
+        Assert.Equal(2, h.Notifier.States.Count(s => s.Status == "cancelled"));
+        Assert.False(h.Broker.Release(setId));
+        Assert.Empty(h.Broker.ListOpen());
+    }
+
+    [Fact]
+    public async Task Turning_away_off_moves_open_questions_to_vs_code()
+    {
+        await using Harness h = await Harness.CreateAsync(this);
+        Task<string?> call = h.Broker.HandlePreToolUseAsync(HookInput(workspace), CancellationToken.None);
+        await h.Notifier.WaitForQuestionsAsync(2);
+
+        h.Forwarding.Set(false);
+
+        Assert.Null(await call);
+    }
+
+    [Fact]
+    public async Task Reconnect_resends_only_open_cards_and_only_to_allowed_devices()
+    {
+        await using Harness h = await Harness.CreateAsync(this, devices: 0);
+        string phone = await h.AddDeviceAsync(projects: [ProjectId]);
+        string stranger = await h.AddDeviceAsync(projects: ["other-project"]);
+        Task<string?> call = h.Broker.HandlePreToolUseAsync(HookInput(workspace), CancellationToken.None);
+        IReadOnlyList<AgentQuestion> cards = await h.Notifier.WaitForQuestionsAsync(2);
+        Submit(h, cards[0], ["o0"]);
+        int before = h.Notifier.Questions.Count;
+
+        await h.Broker.RedeliverAsync(phone);
+        await h.Broker.RedeliverAsync(stranger);
+
+        var resent = h.Notifier.Questions.Skip(before).ToList();
+        Assert.Single(resent);
+        Assert.Equal((phone, cards[1].QuestionId), (resent[0].Peer, resent[0].Question.QuestionId));
+
+        // A browser paired while Claude waits gets the open card, and later its "answered" state.
+        string laptop = await h.AddDeviceAsync(projects: [ProjectId]);
+        await h.Broker.RedeliverAsync(laptop);
+        Assert.Contains(h.Notifier.Questions, q => q.Peer == laptop && q.Question.QuestionId == cards[1].QuestionId);
+        Submit(h, cards[1], ["o1"]);
+        Assert.NotNull(await call);
+        Assert.Contains(h.Notifier.States, s => s.Peer == laptop && s.QuestionId == cards[1].QuestionId && s.Status == "answered");
+        Assert.DoesNotContain(h.Notifier.States, s => s.Peer == stranger);
+    }
+
+    [Fact]
+    public async Task Open_list_shows_the_cards_and_the_users_wait()
+    {
+        await using Harness h = await Harness.CreateAsync(this, useSwitchWait: true);
+        h.Forwarding.SetWaitMinutes(30);
+        Task<string?> call = h.Broker.HandlePreToolUseAsync(HookInput(workspace), CancellationToken.None);
+        IReadOnlyList<AgentQuestion> cards = await h.Notifier.WaitForQuestionsAsync(2);
+        Submit(h, cards[0], ["o0"]);
+
+        ClaudeOpenQuestionSet open = Assert.Single(h.Broker.ListOpen());
+
+        Assert.Equal(SetIdOf(cards[0]), open.SetId);
+        Assert.Equal(ProjectId, open.ProjectId);
+        Assert.Equal(SessionId, open.SessionId);
+        Assert.Equal(TimeSpan.FromMinutes(30), open.WaitsUntil - open.AskedAt);
+        Assert.Equal(["answered", "pending"], open.Questions.Select(q => q.Status));
+        h.Broker.Release(open.SetId);
+        await call;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Pc_notification_follows_the_users_choice(bool enabled)
+    {
+        await using Harness h = await Harness.CreateAsync(this);
+        h.Forwarding.SetPcNotifications(enabled);
+        Task<string?> call = h.Broker.HandlePreToolUseAsync(HookInput(workspace), CancellationToken.None);
+        await h.Notifier.WaitForQuestionsAsync(2);
+
+        Assert.Equal(enabled ? 1 : 0, h.Alert.Shown.Count);
+        if (enabled)
+        {
+            Assert.Equal(("Next step", "Which option?"), h.Alert.Shown[0]);
+        }
+
+        h.Broker.Release(SetIdOf(h.Notifier.Questions[0].Question));
+        await call;
+    }
+
     // ---------- device answer path (agent.prompt) ----------
 
     [Fact]
@@ -264,6 +363,8 @@ public sealed class ClaudeQuestionTests : IDisposable
         using JsonDocument doc = JsonDocument.Parse(toolInput);
         return ClaudeQuestionMapper.TryMap(doc.RootElement, SessionId, DateTimeOffset.UtcNow);
     }
+
+    private static string SetIdOf(AgentQuestion card) => card.QuestionId[..card.QuestionId.IndexOf(':', StringComparison.Ordinal)];
 
     private static QuestionAnswerPayload Answer(ClaudeMappedQuestion q, string[] ids, string? other = null) =>
         new(q.Question.QuestionId, SessionId, null, ids, other is not null, other);
@@ -345,16 +446,31 @@ public sealed class ClaudeQuestionTests : IDisposable
         }
     }
 
+    private sealed class RecordingAlert : IClaudeDesktopAlert
+    {
+        public List<(string Title, string Text)> Shown { get; } = [];
+
+        public void ShowQuestion(string title, string text)
+        {
+            lock (Shown)
+            {
+                Shown.Add((title, text));
+            }
+        }
+    }
+
     private sealed class Harness : IAsyncDisposable
     {
         private readonly List<DeviceIdentity> identities = [];
 
-        private Harness(ClaudeQuestionTests owner, TimeSpan maxWait, bool away)
+        private Harness(ClaudeQuestionTests owner, TimeSpan? maxWait, bool away)
         {
             Projects = new ProjectRegistry(Path.Combine(owner.tempDir, "data"));
             Forwarding.Set(away);
-            Broker = new ClaudeQuestionBroker(Tracker, Projects, Pairs, Policies, Notifier, Forwarding, maxWait);
+            Broker = new ClaudeQuestionBroker(Tracker, Projects, Pairs, Policies, Notifier, Forwarding, maxWait, desktopAlert: Alert);
         }
+
+        public RecordingAlert Alert { get; } = new();
 
         public QuestionRequestTracker Tracker { get; } = new();
 
@@ -370,9 +486,9 @@ public sealed class ClaudeQuestionTests : IDisposable
 
         public ClaudeQuestionBroker Broker { get; }
 
-        public static async Task<Harness> CreateAsync(ClaudeQuestionTests owner, bool away = true, int devices = 1, TimeSpan? maxWait = null)
+        public static async Task<Harness> CreateAsync(ClaudeQuestionTests owner, bool away = true, int devices = 1, TimeSpan? maxWait = null, bool useSwitchWait = false)
         {
-            var h = new Harness(owner, maxWait ?? TimeSpan.FromMinutes(5), away);
+            var h = new Harness(owner, useSwitchWait ? null : maxWait ?? TimeSpan.FromMinutes(5), away);
             await h.Projects.UpsertAsync(ProjectId, owner.workspace, "FreeRein");
             for (int i = 0; i < devices; i++)
             {

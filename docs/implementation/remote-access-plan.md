@@ -303,6 +303,7 @@ When Claude Code runs in VS Code (or the CLI) and asks a question (`AskUserQuest
   - A `deny` reason on `AskUserQuestion` makes Claude end the turn and ask again.
   - The hook's `statusMessage` text shows in the VS Code spinner.
   - With Away OFF, the `AskUserQuestion` `tool_use` is in the transcript while the VS Code dialog is open, so the view-only browser card appears in time.
+- **Done 2026-12-23** (see "11C-3 result"). The browser's own Away switch moved to 11C-5 (it needs a new protocol kind).
 
 **11C-4 — Approvals (`PermissionRequest`).**
 - `AskUserQuestion` also goes through `PermissionRequest`, right after `PreToolUse` (seen live in 11C-1). The approval handler must recognise it and pass it through or hand it to the question flow; it must never show it as a tool approval.
@@ -316,6 +317,8 @@ When Claude Code runs in VS Code (or the CLI) and asks a question (`AskUserQuest
 - An approval card has Allow / Deny.
 - The session list shows a "waiting for you" badge.
 - An Away switch. With Away OFF, questions show view-only.
+  - Needs a new device-to-PC message kind (for example `claude.away`, gated on `maySendPrompts`) in both schema copies and the protocol doc, plus a PC-to-device state message. Moved here from 11C-3.
+  - The view-only card comes from the transcript's `AskUserQuestion` chat item (verified in 11C-3 to be there while the VS Code dialog is open).
 - Reuse `QuestionTabs.tsx`.
 
 **11C-6 — Codex approvals** through its `PermissionRequest` hook (allow/deny only).
@@ -400,6 +403,35 @@ Not checked:
 - Live end to end with a real browser. That needs the browser UI (11C-5) and a paired device. The reply format itself was proven by the hook spike.
 - The mutation run for the workspace check was cut off when Claude Code restarted. The source was restored and checked.
 
+### 11C-3 result (2026-12-23)
+
+| Piece | Where |
+|---|---|
+| Away switch, wait (5–180 min, default 60, option `ClaudeDefaultWaitMinutes`) and "Windows notification" choice, remembered in `<DataDir>/hooks/claude-forwarding.json`. A damaged file falls back to Away off. Claude Code's hook `timeout` is the wait plus 60 s; changing the wait marks the installed hooks "outdated" until "Update" is clicked. Replaces the 11C-1 option `ClaudeHookTimeoutSeconds`. | `src/FreeRein.Companion/Hooks/ClaudeForwardingSwitch.cs`, `Hooks/ClaudeHookInstaller.cs` |
+| Broker: the wait comes from the switch. "Answer in VS Code instead" (`Release(setId)`) and turning Away off both end the cards (`cancelled`, "Moved to VS Code.") and return no decision, so VS Code shows its own dialog. Open cards are sent again when a device connects (only unanswered cards, only to devices allowed for the workspace, including a device paired while Claude waits, which then also gets the "answered" states). `ListOpen()` feeds the dashboard. | `Hooks/ClaudeQuestionBroker.cs`, `Program.cs` (`onSessionAttached`) |
+| Windows notification when a question arrives while away: Windows PowerShell's toast API with XML-escaped text passed base64-encoded (question text can never become script). Clicking opens the dashboard. Off in tests and on other platforms. | `Hooks/ClaudeDesktopAlert.cs` |
+| Dashboard: a "Claude Code is waiting for you" panel above every view, with tabs, radio buttons or checkboxes, the recommended option marked, Other with a text box, "Send answer" and "Answer in VS Code instead". Choices survive the 3-second refresh. The Claude Code card has the Away switch ("I'm away" / "I'm back"), the wait and the notification checkbox. API: `GET`/`POST /api/hooks/claude/away` (`away`, `waitMinutes`, `pcNotifications`; omitted fields unchanged), `GET /api/hooks/claude/questions`, `POST /api/hooks/claude/questions/{setId}/release` (404 when not waiting). | `wwwroot/index.html`, `wwwroot/app.js`, `Program.cs` |
+| Spinner text now says where to answer ("FreeRein: answer on your phone or in the FreeRein dashboard"). | `Hooks/ClaudeHookInstaller.cs` |
+
+Verification:
+- 11 new tests: switch persistence, clamping and damaged file, wait-driven hook timeout, toast escaping, dashboard API with restart, release, Away off, reconnect re-delivery, open list, notification on/off.
+- .NET **434/434**. `node --check` on `app.js`.
+- **Live, Claude Code 2.1.316 in VS Code:**
+  - The Windows notification appears (confirmed by the user).
+  - With no hook deciding, the `AskUserQuestion` `tool_use` is in the transcript the moment the dialog opens (watched once a second for 10 minutes; no answer was written meanwhile). So the Away-OFF view-only card can come from the transcript.
+  - A `deny` with the "still open" reason reaches Claude word for word (as a hook error on the tool call).
+  - The `timeout` of 3600 s was already accepted in 11C-1.
+
+Findings:
+- **VS Code does not show the hook's `statusMessage`.** The user saw only the generic spinner. The text is kept (the terminal may show it), but in VS Code the notification and the dashboard panel are what point to where to answer.
+
+Not checked:
+- The dashboard panel in a browser with a real waiting question (needs a paired device; done with 11C-5).
+- Clicking the notification to open the dashboard.
+
+Moved:
+- The browser's own Away switch and the "Claude is waiting for you" badge go to 11C-5. The switch needs a new message kind in the protocol schema, which is best added with the browser code that sends it.
+
 ## Progress log
 
 | Date | Section | Result |
@@ -413,3 +445,4 @@ Not checked:
 | 2026-12-23 | 11C-0 | Local API guard implemented (see "11C-0 result"): Host allowlist (421) and same-origin state changes (403). .NET 387/387; live probe on a throwaway Companion. |
 | 2026-12-23 | 11C-1 | Hook secret, installer, gateway and dashboard card (see "11C-1 result"). .NET 403/403. Live: VS Code session called both hooks; dialog unaffected. |
 | 2026-12-23 | 11C-2 | Questions mapped to FreeRein cards; answers from authorised devices go back to the waiting hook (see "11C-2 result"). .NET 423/423. |
+| 2026-12-23 | 11C-3 | Remembered Away switch and wait, re-delivery on reconnect, "Answer in VS Code instead", dashboard panel, Windows notification (see "11C-3 result"). .NET 434/434. Live: notification shown, transcript timing and deny reason confirmed; VS Code ignores the hook status text. |
