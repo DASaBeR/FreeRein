@@ -1,6 +1,6 @@
 # FreeRein Remote Access Plan (Phases 10–12)
 
-> Status: **10A** and **10B** (PC side 10B-1, phone side 10B-2) **implemented** (2026-12-17). **Phase 11** (browser client) **implemented** (2026-12-19). Open: on-device cellular test, real-browser test on a domain Relay, then Phase 12. Written 2026-12-17. Follows [product-delivery-plan.md](product-delivery-plan.md) (Phases 7–9, done; v0.2.0-beta.1).
+> Status: **10A** and **10B** (PC side 10B-1, phone side 10B-2) **implemented** (2026-12-17). **Phase 11** (browser client) **implemented** (2026-12-19). **Phase 11C** (Claude Code questions and approvals from the browser) **planned** (2026-12-23); the Android app is parked. Open: real-browser test on a domain Relay, then Phase 12. Written 2026-12-17. Follows [product-delivery-plan.md](product-delivery-plan.md) (Phases 7–9, done; v0.2.0-beta.1).
 
 ## Goal
 
@@ -224,6 +224,120 @@ Not verified (open):
 - **The Android app reading a web-form QR** on a device (covered only by the shared parser tests).
 - **Bundle size:** 680 KB (221 KB gzip) is over Vite's 500 KB warning. Accepted for now; code splitting is optional.
 
+## Phase 11C — Claude Code questions and approvals from the browser
+
+> Status: **planned 2026-12-23**. Client: the browser app served by the Relay only; Android app work is parked (user, 2026-12-23).
+
+### Goal
+
+When Claude Code runs in VS Code (or the CLI) and asks a question (`AskUserQuestion`) or needs a tool approval, the user can answer from the browser through their Relay. Answering looks like the VS Code extension: one tab per question, radio buttons or checkboxes, a "(Recommended)" badge, an "Other" text box, and Allow / Deny for tools.
+
+### Findings (2026-12-23)
+
+- **Today the Claude Code bridge only mirrors.** `ClaudeCodeTranscriptParser` turns `AskUserQuestion` into a plain `Tool: AskUserQuestion` row. Nothing answers it, and Claude Code approvals are not bridged at all. `QuestionTabs.tsx` already renders single, multiple and "Other" input (built for Antigravity), and the web app reuses it.
+- **The transcript has everything needed for display.** The `tool_use` input holds `questions[]` (`question`, `header`, `options[{label, description}]`, `multiSelect`). The `toolUseResult` holds `answers{questionText: label}`. Multi-select answers are labels joined with `", "`.
+- **Hook spike passed** (Claude Code 2.1.316, VS Code extension, a live session, no restart). A `PreToolUse` hook on `AskUserQuestion` returns `permissionDecision: "allow"` plus `updatedInput: {questions, answers}`. Claude Code uses those answers and **shows no dialog, only its spinner, while the hook waits**. This was confirmed by the user watching a 15 s wait. The settings watcher picked up a new `.claude/settings.local.json` mid-session.
+- **Documented hook behavior** ([hooks](https://code.claude.com/docs/en/hooks.md)):
+  - When a `PreToolUse` hook times out, the call goes ahead to the normal dialog. A hook is therefore not a security gate.
+  - Command and http hooks time out after 600 s by default. No maximum is documented.
+  - A `PermissionRequest` hook answers approvals with `decision: {behavior: "allow"|"deny", updatedInput?, message?}`. In `-p` mode an unapproved call is denied unless such a hook approves it.
+  - An `http` hook can POST the hook input straight to a URL.
+- **No documented way** to put a prompt into an open VS Code panel, or to stop its running turn, from outside. See 11C-7.
+- **Codex** has a `PermissionRequest` hook (allow/deny, no `updatedInput`). No equivalent for questions was found.
+- **Anthropic's Remote Control** (`/rc`) already forwards approvals and `AskUserQuestion` to a browser for claude.ai-plan users. FreeRein's case is different: self-hosted, no claude.ai dependency, and several agents in one place.
+- **Pre-existing local API gap.** The Companion's management API (`127.0.0.1:47321`) checks only that the caller is on loopback. It has no Host or Origin check, so a DNS-rebinding web page is a plausible way to call it, including the approval endpoints. Fixed in 11C-0.
+
+### Decisions (user, 2026-12-23)
+
+- **D11C-1 Client:** the browser via the Relay. The Android app is parked, not dropped.
+- **D11C-2 Scope:** questions first, then tool approvals, a phone prompt shown live in the open VS Code panel, stopping a running turn, and the same for Codex where its hooks allow.
+- **D11C-3 Waiting: long wait, then ask again.**
+  - The hook waits for the browser (default 60 min, adjustable). The question stays open the whole time.
+  - The Companion keeps the open question and sends it to the browser again on every reconnect, with a "Claude is waiting for you" badge.
+  - It can also be answered on the PC: the Companion dashboard shows it, and an **"Answer in VS Code instead"** button releases the hook so the native dialog appears.
+  - When the wait finally runs out, the hook returns `deny` with the reason "The user has not answered yet; the question is still open. End your turn and ask it again when the user next writes." Claude then asks again on the next message.
+  - Approvals are never auto-allowed. An unanswered approval is denied with a message.
+- **D11C-4 Away switch, both modes.** VS Code cannot show its own dialog while a hook waits, and its dialog cannot be answered from outside, so a question can never be open in VS Code and the browser at once.
+  - **Away ON:** the question opens in the browser **and** in a FreeRein window on the PC (with a Windows notification) at the same time. The first answer wins and the other closes. VS Code shows its spinner, with status text pointing to where to answer.
+  - **Away OFF:** the hook returns at once and VS Code asks as usual. The browser shows the question **view-only** (from the transcript) and closes it when the transcript shows the answer.
+  - The switch is in the browser and in the Companion.
+- **D11C-5 Hook location: the user's `~/.claude/settings.json`** (every project and session on this PC). Install and uninstall are one click, idempotent, back up the file first and leave other hooks untouched.
+- **D11C-6 Implementer: Claude**, step by step from 11C-0, with tests, one commit per step.
+
+### Steps
+
+**11C-0 — Harden the local API (security, first).**
+- Host-header allowlist (`127.0.0.1:<port>`, `localhost:<port>`) on every request, against DNS rebinding.
+- Origin check on state-changing requests.
+- The hook endpoints need a per-install secret (created by the Companion, stored for the current user only) and refuse requests without it.
+- Tests: wrong Host, wrong Origin, missing or wrong token are refused; the dashboard still works.
+
+**11C-1 — Companion hook endpoints and installer.**
+- `POST /hooks/claude/pre-tool-use` (`AskUserQuestion`) and `POST /hooks/claude/permission-request`.
+- Each request is held open until the answer arrives, the user releases it, or the wait runs out.
+- The dashboard offers "Connect Claude Code" / "Disconnect": it writes or removes the hook entries (D11C-5: user settings) and backs up the settings file first.
+- When the Companion is not running, the hook fails at once and Claude Code shows its normal dialog.
+- With Away OFF the endpoints answer at once with no decision, so VS Code asks as usual.
+
+**11C-2 — Map questions.**
+- One `AskUserQuestion` call (1–4 questions) becomes one **question set** (new set id) in `QuestionRequestTracker`. Each question becomes an `AgentQuestion`:
+  - `header` → `TabLabel`
+  - `multiSelect` → input mode `multiple`
+  - options → `AgentQuestionOption`, with `IsRecommended` when the label ends in "(Recommended)"
+  - `AllowOther` = true
+- The hook returns only when every question in the set has an answer.
+- Answer mapping: label; labels joined with `", "`; or the Other text.
+- If the transcript shows the tool already resolved (answered in VS Code, or the turn interrupted with Esc), the browser card closes. A dropped hook connection also closes it.
+
+**11C-3 — Waiting behavior (D11C-3).**
+- Configurable wait.
+- Open sets are re-delivered to the browser on reconnect.
+- With Away ON, a FreeRein window on the PC (and a Windows notification) shows the open set next to the browser. The first answer wins, the other side closes, and the window also has "Answer in VS Code instead".
+- The final-timeout reasons are the ones in D11C-3.
+- Needs verification:
+  - Claude Code accepts a hook `timeout` of 3600 s.
+  - A `deny` reason on `AskUserQuestion` makes Claude end the turn and ask again.
+  - The hook's `statusMessage` text shows in the VS Code spinner.
+  - With Away OFF, the `AskUserQuestion` `tool_use` is in the transcript while the VS Code dialog is open, so the view-only browser card appears in time.
+
+**11C-4 — Approvals (`PermissionRequest`).**
+- Map `tool_name` / `tool_input` to the existing permission card (tool, command or file, short diff).
+- Allow once / Deny with a message. "Always allow" (`updatedPermissions`) comes later.
+- Rights come from the device's pair policy (`PairPolicyAuthorizer`). Allow asks for the browser's existing sensitive-action check (WebAuthn, falling back to a confirmation dialog).
+- Every decision is written to the audit log.
+
+**11C-5 — Browser UI.**
+- A question set renders like VS Code: tabs by header, radio or checkbox, "(Recommended)" badge, Other text, one Submit.
+- An approval card has Allow / Deny.
+- The session list shows a "waiting for you" badge.
+- An Away switch. With Away OFF, questions show view-only.
+- Reuse `QuestionTabs.tsx`.
+
+**11C-6 — Codex approvals** through its `PermissionRequest` hook (allow/deny only).
+
+**11C-7 — Spike: live view in VS Code and Stop.** This is the risky part, done separately. Ideas to test (unverified):
+- **Live view:** while Away, a `Stop` hook waits for the next browser prompt and returns `decision: "block"` with the prompt as the reason, so Claude goes on in the same VS Code panel.
+- **Stop:** the next hook call returns `continue: false`, which stops at the next tool call, not instantly.
+- If these fail, keep the current separate `claude --print --resume` path for browser prompts.
+
+**11C-8 — Threat model.** New trust boundary "TB7: agent hooks" covering:
+- the local hook endpoint and its secret,
+- the fact that a hook is not a security gate (a timeout falls back to the local dialog),
+- who may answer questions and approvals, and the audit trail.
+
+### Exit criteria
+
+On Chrome on Android (the user's phone) and on desktop, through a domain-mode Relay, for a Claude Code session in VS Code:
+1. Answer a single-choice, a multi-choice and an "Other" question. VS Code shows no dialog, and Claude continues with those answers.
+2. Allow one Bash command and deny another.
+3. Close the browser, wait, and reopen it: the open question is still there and can be answered.
+4. Let the wait run out: Claude says the question is unanswered and asks again on the next message.
+5. With the Companion stopped, VS Code asks as usual with no delay.
+6. Revoking the browser stops it from answering.
+7. With Away ON, the question is open in the browser and the PC window at once; answering in one closes the other. With Away OFF, VS Code asks as usual and the browser shows the question view-only until it is answered.
+
+.NET and TS tests cover the mapping, the endpoints (token, Host, Origin), the timeouts (`TimeProvider`) and re-delivery.
+
 ## Progress log
 
 | Date | Section | Result |
@@ -233,3 +347,4 @@ Not verified (open):
 | 2026-12-17 | 10B-1 | PC side implemented (see "10B-1 result"). .NET 340/340, 6/6 security mutants killed. |
 | 2026-12-17 | 10B-2 | Phone side implemented (see "10B-2 result"). TS 131/131, app typecheck, audits clean. Open: on-device cellular test against a real Relay. |
 | 2026-12-19 | 11 | Browser client implemented (see "Phase 11 result"). .NET 361/361, TS 137/137, typecheck and web build clean. Threat model updated. Open: real-browser test on a domain Relay (Safari on iPhone), image build. |
+| 2026-12-23 | 11C | Planned (see "Phase 11C"). Hook spike passed in a live VS Code session (answers injected, no dialog shown). Decisions D11C-1…6 by the user. Found the local API Host/Origin gap (fix in 11C-0). |
