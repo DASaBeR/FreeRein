@@ -107,6 +107,16 @@ export class QuestionTabsStore {
     return this.listQuestions(sessionId).filter(q => q.status === 'pending').length;
   }
 
+  /** Sessions with at least one pending question, for "waiting for you" badges. */
+  pendingSessionIds(): ReadonlySet<string> {
+    return new Set(this.listQuestions().filter(q => q.status === 'pending').map(q => q.sessionId));
+  }
+
+  /** True when a question is pending in a session other than <c>sessionId</c> (so the UI shows every session's). */
+  hasPendingOutside(sessionId?: string | null): boolean {
+    return this.listQuestions().some(q => q.status === 'pending' && q.sessionId !== sessionId);
+  }
+
   /** Number of newly arrived questions the user has not switched to yet. */
   getUnseenCount(): number {
     return this.unseenCount;

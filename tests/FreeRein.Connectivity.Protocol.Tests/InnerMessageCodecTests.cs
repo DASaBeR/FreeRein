@@ -61,7 +61,7 @@ public class InnerMessageCodecTests
         [
             "hello", "hello.ack", "ping", "pong", "ack", "credit", "rekey", "resume", "agent.list", "agent.list.result", "agent.start",
             "agent.stop", "agent.prompt", "agent.response", "agent.stream", "agent.lifecycle", "permission.request", "permission.decision",
-            "session.status", "session.read", "project.list", "pair.confirm", "identity.rotate", "error",
+            "session.status", "session.read", "project.list", "claude.away", "pair.confirm", "identity.rotate", "error",
         ];
 
         Assert.Equal(documented.Order(StringComparer.Ordinal), MessageSchema.Default.KindNames.Order(StringComparer.Ordinal));

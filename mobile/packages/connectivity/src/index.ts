@@ -172,6 +172,7 @@ export {
   type QuestionSubmissionPayload,
   type QuestionValidationResult,
 } from './questions';
+export {PendingApprovalsStore, describeApprovalEnd, type ApprovalEndStatus, type PendingApproval} from './approvals';
 export {
   DEFAULT_NOTIFICATION_PREFERENCES,
   buildActionableNotification,

@@ -37,6 +37,7 @@
     "session.status":       { "direction": "p2m",  "specified": false, "body": {} },
     "session.read":         { "direction": "m2p",  "specified": false, "body": {} },
     "project.list":         { "direction": "m2p",  "specified": true,  "body": {} },
+    "claude.away":          { "direction": "m2p",  "specified": true,  "body": { "away": { "type": "bool" } } },
     "pair.confirm":         { "direction": "both", "specified": false, "body": {} },
     "identity.rotate":      { "direction": "both", "specified": false, "body": {} },
     "error":                { "direction": "both", "specified": true,  "body": { "corr": { "type": "string", "maxStringBytes": 64 }, "code": { "type": "string", "required": true, "maxStringBytes": 64 }, "retryable": { "type": "bool", "required": true } } }

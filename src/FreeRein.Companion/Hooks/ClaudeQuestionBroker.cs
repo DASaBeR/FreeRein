@@ -23,6 +23,9 @@ public interface IClaudeQuestionNotifier
 
     /// <summary>Sends the end of an approval (<c>allowed</c>, <c>denied</c>, <c>expired</c>, <c>cancelled</c>).</summary>
     ValueTask PushApprovalStateAsync(string peerDeviceId, string requestId, string sessionId, string status, string? message, CancellationToken cancellationToken);
+
+    /// <summary>Sends the Away switch state.</summary>
+    ValueTask PushAwayStateAsync(string peerDeviceId, bool away, int waitMinutes, CancellationToken cancellationToken);
 }
 
 /// <summary><see cref="IClaudeQuestionNotifier"/> over the encrypted device channels.</summary>
@@ -43,6 +46,10 @@ public sealed class PeerStreamQuestionNotifier(PeerStreamBridge streamBridge) : 
     /// <inheritdoc />
     public ValueTask PushApprovalStateAsync(string peerDeviceId, string requestId, string sessionId, string status, string? message, CancellationToken cancellationToken) =>
         streamBridge.EnqueuePermissionStateAsync(peerDeviceId, requestId, sessionId, status, message, cancellationToken);
+
+    /// <inheritdoc />
+    public ValueTask PushAwayStateAsync(string peerDeviceId, bool away, int waitMinutes, CancellationToken cancellationToken) =>
+        streamBridge.EnqueueClaudeAwayStateAsync(peerDeviceId, away, waitMinutes, cancellationToken);
 }
 
 /// <summary>
@@ -111,6 +118,18 @@ public sealed class ClaudeQuestionBroker : IDisposable
         this.desktopAlert = desktopAlert ?? new NoDesktopAlert();
         tracker.Answered += OnAnswered;
         forwarding.Changed += OnForwardingChanged;
+    }
+
+    /// <summary>The Away switch this broker follows; devices change it with <c>claude.away</c>.</summary>
+    public ClaudeForwardingSwitch Forwarding => forwarding;
+
+    /// <summary>Sends the Away state to <paramref name="peerDeviceId"/> if it may see it (on connect, and on request).</summary>
+    public async Task SendAwayStateAsync(string peerDeviceId, CancellationToken cancellationToken = default)
+    {
+        if ((await scope.AwayDevicesAsync(cancellationToken).ConfigureAwait(false)).Contains(peerDeviceId, StringComparer.Ordinal))
+        {
+            await notifier.PushAwayStateAsync(peerDeviceId, forwarding.IsAway, forwarding.WaitMinutes, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>True when <paramref name="questionId"/> is a card this broker is waiting on.</summary>
@@ -284,6 +303,8 @@ public sealed class ClaudeQuestionBroker : IDisposable
     // Away off: the user is back at the PC, so every open question moves to VS Code (decision D11C-4).
     private void OnForwardingChanged(bool away)
     {
+        // Every device that may change the switch sees the new state, so two browsers never disagree.
+        _ = BroadcastAwayStateAsync();
         if (away)
         {
             return;
@@ -324,6 +345,21 @@ public sealed class ClaudeQuestionBroker : IDisposable
         if (complete)
         {
             set.Completion.TrySetResult();
+        }
+    }
+
+    private async Task BroadcastAwayStateAsync()
+    {
+        try
+        {
+            foreach (string peer in await scope.AwayDevicesAsync(CancellationToken.None).ConfigureAwait(false))
+            {
+                await notifier.PushAwayStateAsync(peer, forwarding.IsAway, forwarding.WaitMinutes, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
+        {
+            // Best effort: each device also gets the state when it next connects.
         }
     }
 

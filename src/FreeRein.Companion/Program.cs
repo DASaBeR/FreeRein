@@ -259,6 +259,7 @@ public sealed class Program
                     {
                         try
                         {
+                            await claudeQuestions.SendAwayStateAsync(channel.PeerDeviceId).ConfigureAwait(false);
                             await claudeQuestions.RedeliverAsync(channel.PeerDeviceId).ConfigureAwait(false);
                             await claudeApprovals.RedeliverAsync(channel.PeerDeviceId).ConfigureAwait(false);
                         }

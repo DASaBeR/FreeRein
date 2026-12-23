@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using FreeRein.Companion.Adapters;
+using FreeRein.Companion.Bridge;
 using FreeRein.Companion.Hooks;
 using FreeRein.Companion.Models;
 using FreeRein.Companion.Storage;
@@ -332,6 +333,88 @@ public sealed class ClaudeQuestionTests : IDisposable
         await call;
     }
 
+    // ---------- 11C-5: Away switch from devices ----------
+
+    [Fact]
+    public async Task Device_turns_away_on_only_with_the_prompt_right_and_gets_the_state_back()
+    {
+        await using Harness h = await Harness.CreateAsync(this, away: false, devices: 0);
+        string phone = await h.AddDeviceAsync(projects: [ProjectId]);
+        string viewer = await h.AddDeviceAsync(projects: [ProjectId], maySendPrompts: false);
+        MessageRouter router = h.CreateRouter();
+
+        Assert.Equal(RouteOutcome.NotAuthorized, await router.RouteAsync(viewer, AwayMessage(true), CancellationToken.None));
+        Assert.False(h.Forwarding.IsAway);
+
+        Assert.Equal(RouteOutcome.Handled, await router.RouteAsync(phone, AwayMessage(true), CancellationToken.None));
+        Assert.True(h.Forwarding.IsAway);
+        Assert.Contains((phone, true), h.Notifier.AwayLog);
+
+        // Without "away" the device only asks for the state.
+        int before = h.Notifier.AwayLog.Count;
+        Assert.Equal(RouteOutcome.Handled, await router.RouteAsync(phone, AwayMessage(null), CancellationToken.None));
+        Assert.True(h.Forwarding.IsAway);
+        Assert.True(h.Notifier.AwayLog.Count > before);
+        Assert.DoesNotContain(h.Notifier.AwayLog, a => a.Peer == viewer);
+    }
+
+    [Fact]
+    public async Task Away_changes_reach_every_device_with_the_prompt_right_and_connect_sends_the_state()
+    {
+        await using Harness h = await Harness.CreateAsync(this, away: false, devices: 0);
+        string phone = await h.AddDeviceAsync(projects: [ProjectId]);
+        string laptop = await h.AddDeviceAsync(projects: ["other-project"]);
+        string viewer = await h.AddDeviceAsync(projects: [ProjectId], maySendPrompts: false);
+        string revoked = await h.AddDeviceAsync(projects: [ProjectId], revoked: true);
+
+        h.Forwarding.Set(true);
+        for (int i = 0; i < 100 && h.Notifier.AwayLog.Count < 2; i++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Contains((phone, true), h.Notifier.AwayLog);
+        Assert.Contains((laptop, true), h.Notifier.AwayLog);
+        Assert.DoesNotContain(h.Notifier.AwayLog, a => a.Peer == viewer || a.Peer == revoked);
+
+        await h.Broker.SendAwayStateAsync(viewer);
+        Assert.DoesNotContain(h.Notifier.AwayLog, a => a.Peer == viewer);
+        int before = h.Notifier.AwayLog.Count(a => a.Peer == phone);
+        await h.Broker.SendAwayStateAsync(phone);
+        Assert.Equal(before + 1, h.Notifier.AwayLog.Count(a => a.Peer == phone));
+    }
+
+    [Fact]
+    public void Transcript_shows_a_vs_code_question_readably()
+    {
+        string line = new JsonObject
+        {
+            ["type"] = "assistant",
+            ["timestamp"] = "2026-12-23T17:11:31.138Z",
+            ["message"] = new JsonObject
+            {
+                ["role"] = "assistant",
+                ["content"] = new JsonArray(new JsonObject
+                {
+                    ["type"] = "tool_use",
+                    ["id"] = "toolu_1",
+                    ["name"] = "AskUserQuestion",
+                    ["input"] = JsonNode.Parse(TwoQuestions),
+                }),
+            },
+        }.ToJsonString();
+
+        ParsedClaudeTranscript parsed = ClaudeCodeTranscriptParser.ParseLines(SessionId, [line], null, []);
+
+        ChatTranscriptItem item = Assert.Single(parsed.Items, i => i.ToolName == "AskUserQuestion");
+        Assert.Equal("running", item.Status);
+        Assert.Equal("Claude asks: Which option? (+1 more)", item.ToolSummary);
+        Assert.Equal(
+            "[Next step] Which option?\n  ○ Option A (Recommended) — The default.\n  ○ Option B — The other one.\n\n" +
+            "[Colors] Which colors? (choose one or more)\n  ☐ Red — r\n  ☐ Green — g\n  ☐ Blue — b",
+            item.ToolInput);
+    }
+
     // ---------- device answer path (agent.prompt) ----------
 
     [Fact]
@@ -395,7 +478,18 @@ public sealed class ClaudeQuestionTests : IDisposable
         return JsonDocument.Parse(input.ToJsonString()).RootElement.Clone();
     }
 
-    private static InnerMessage PromptMessage(AgentQuestion card, string[] ids)
+    private static InnerMessage AwayMessage(bool? away)
+    {
+        var body = new JsonObject();
+        if (away is { } a)
+        {
+            body["away"] = a;
+        }
+
+        return new InnerMessage(1, 1, "claude.away", "claude-away", JsonDocument.Parse(body.ToJsonString()).RootElement.Clone());
+    }
+
+        private static InnerMessage PromptMessage(AgentQuestion card, string[] ids)
     {
         var body = new JsonObject
         {
@@ -439,6 +533,14 @@ public sealed class ClaudeQuestionTests : IDisposable
 
         public ValueTask PushApprovalStateAsync(string peerDeviceId, string requestId, string sessionId, string status, string? message, CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;
+
+        public ConcurrentQueue<(string Peer, bool Away)> AwayLog { get; } = new();
+
+        public ValueTask PushAwayStateAsync(string peerDeviceId, bool away, int waitMinutes, CancellationToken cancellationToken)
+        {
+            AwayLog.Enqueue((peerDeviceId, away));
+            return ValueTask.CompletedTask;
+        }
 
         public async Task<IReadOnlyList<AgentQuestion>> WaitForQuestionsAsync(int count)
         {

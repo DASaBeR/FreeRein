@@ -322,6 +322,7 @@ When Claude Code runs in VS Code (or the CLI) and asks a question (`AskUserQuest
   - The view-only card comes from the transcript's `AskUserQuestion` chat item (verified in 11C-3 to be there while the VS Code dialog is open).
 - Reuse `QuestionTabs.tsx`.
 - Close an approval card on `agent.response` `{type: "permission_state"}` (decided elsewhere, expired, moved to VS Code), and keep several approvals at once instead of one `pendingPermission` (added in 11C-4).
+- **Done 2026-12-23** (see "11C-5 result"), except the test on a real phone.
 
 **11C-6 — Codex approvals** through its `PermissionRequest` hook (allow/deny only).
 
@@ -455,6 +456,25 @@ Verification:
 Not checked:
 - **Live with a real tool approval.** The test needed a temporary local hook that approves a harmless `echo` by itself. Claude Code's auto mode blocked setting that up ("undermining oversight"), so the reply format (`decision.behavior`, `message`) is still taken from the documentation. Allow it when asked, or check it together with 11C-5 from the browser.
 
+### 11C-5 result (2026-12-23)
+
+| Piece | Where |
+|---|---|
+| Protocol: new kind **`claude.away`** (M→P, `{away?}`), in both schema copies and the protocol doc. It needs `maySendPrompts` (authorizer and handler). Without `away` it only asks for the state. The PC answers on `agent.response` `{type: "claude_away", away, waitMinutes}`, sends it on every connect, and sends it to every device with `maySendPrompts` whenever the switch changes (also from the dashboard). | `src/FreeRein.Connectivity.Protocol/schema/inner-message-v1.json`, `docs/protocol/connectivity-protocol.md`, `PairPolicyAuthorizer.cs`, `Adapters/AgentAdapterBridge.cs`, `Hooks/ClaudeQuestionBroker.cs`, `Program.cs` |
+| Transcript: an `AskUserQuestion` call reads "Claude asks: <first question> (+N more)", with each question and its options (○ single, ☐ multiple, with descriptions). This is what the browser shows while VS Code asks. | `Bridge/ClaudeCodeTranscriptParser.cs` |
+| Browser, Away switch: "Claude Code: I'm away" bar with a switch at the top of Chat (shown once the PC reports the state). The hint shows the wait. | `mobile/app/App.tsx`, `src/sessionController.ts` |
+| Browser, questions: while a question waits in another session (a VS Code session asking while away), the Question Tabs show every session's questions, so nothing waits unseen. After an answer the next unanswered tab opens. The duplicate "(Recommended)" suffix is dropped next to the Recommended badge. | `src/sessionController.ts`, `components/QuestionTabs.tsx`, `packages/connectivity/src/questions.ts` |
+| Browser, approvals: several can wait ("1 of N"), a re-delivered one is not shown twice, and a card closes when it was decided on another device or the PC, expired, or moved to VS Code. The status line says which. The summary sits in a scrollable monospace box. Allow still asks for the browser's sensitive-action check. | `packages/connectivity/src/approvals.ts`, `src/sessionController.ts`, `App.tsx` |
+| Browser, waiting: a "Claude is waiting for you" banner with the counts, the Chat tab badge counts questions and approvals, and session rows show "Waiting for you". | `App.tsx`, `components/ProjectSessionsScreen.tsx` |
+| Browser, Away off: a running `AskUserQuestion` in the chat shows as a read-only "Claude is asking in VS Code" card with the questions and options, and a hint to answer in VS Code. It turns into a normal tool row once answered. | `components/ChatTranscriptView.tsx` |
+
+Verification:
+- .NET **448/448**: new tests for `claude.away` rights and state reply, the broadcast on change and on connect (no state for devices without the right or revoked), the transcript format, and the authorizer rule. One test (live revoke) had to read the Away state sent on connect first: otherwise the close could land while nothing was reading, and the client lost its "device revoked" reason.
+- TS **145/145** (new: `PendingApprovalsStore`, cross-session question helpers, the kind list). App typecheck and web build clean.
+
+Not checked:
+- The whole flow on a phone browser through the Relay. That needs the new Companion running on the PC and a Relay image with the new web build. This is the final phone test of Phase 11C, and it also covers the 11C-4 live approval check.
+
 ## Progress log
 
 | Date | Section | Result |
@@ -470,3 +490,4 @@ Not checked:
 | 2026-12-23 | 11C-2 | Questions mapped to FreeRein cards; answers from authorised devices go back to the waiting hook (see "11C-2 result"). .NET 423/423. |
 | 2026-12-23 | 11C-3 | Remembered Away switch and wait, re-delivery on reconnect, "Answer in VS Code instead", dashboard panel, Windows notification (see "11C-3 result"). .NET 434/434. Live: notification shown, transcript timing and deny reason confirmed; VS Code ignores the hook status text. |
 | 2026-12-23 | 11C-4 | Tool approvals to devices and the dashboard with first-decision-wins, deny on timeout and audit (see "11C-4 result"). .NET 444/444. Live approval check blocked by auto mode; still open. |
+| 2026-12-23 | 11C-5 | Browser Away switch (new `claude.away` kind), questions across sessions, several approvals closing on decisions elsewhere, waiting badges, read-only VS Code question card (see "11C-5 result"). .NET 448/448, TS 145/145, web build clean. Phone test open. |

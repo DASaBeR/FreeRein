@@ -186,6 +186,12 @@ public sealed class CompanionPersistenceAndLivePairingTests : IDisposable
             // 3. Live 1-click UI Revoke closes active session with DEVICE_REVOKED and removes policy.
             // Start receiving on the client (as a real Mobile app's receive loop does) before triggering revoke.
             using var closeCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+            // On connect the PC sends the Claude Code Away state (Phase 11C-5). Read it first, so the client is already
+            // waiting when the PC closes; otherwise the close can land while nothing reads and its reason is lost.
+            InnerMessage? awayState = await kkChannel.ReceiveAsync(closeCts.Token);
+            Assert.Equal("claude_away", awayState?.Body.GetProperty("type").GetString());
+
             Task<InnerMessage?> receiveTask = kkChannel.ReceiveAsync(closeCts.Token).AsTask();
 
             HttpResponseMessage revokeResp = await http2.PostAsync($"/api/pairs/{mobileId.DeviceId}/revoke", content: null);

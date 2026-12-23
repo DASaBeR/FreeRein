@@ -152,6 +152,17 @@ public sealed class PeerStreamBridge : IDisposable
         return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", $"ps-{requestId}", payload, cancellationToken);
     }
 
+    /// <summary>Enqueues the Claude Code Away state over <c>agent.response</c> (Phase 11C-5).</summary>
+    public ValueTask EnqueueClaudeAwayStateAsync(
+        string peerDeviceId,
+        bool away,
+        int waitMinutes,
+        CancellationToken cancellationToken = default)
+    {
+        object payload = new { type = "claude_away", away, waitMinutes };
+        return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", "claude-away", payload, cancellationToken);
+    }
+
     /// <summary>Enqueues a protocol v1 <c>agent.lifecycle</c> state transition.</summary>
     public ValueTask EnqueueLifecycleAsync(
         string peerDeviceId,

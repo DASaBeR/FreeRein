@@ -671,6 +671,29 @@ public static class AgentAdapterMessageWiring
             return sent ? RouteOutcome.Handled : RouteOutcome.Failed;
         });
 
+        // Away switch from a device (Phase 11C-5): needs maySendPrompts; the reply (and a broadcast on change) carry the state.
+        if (claudeQuestions is not null)
+        {
+            router.Register("claude.away", async (peerDeviceId, message, ct) =>
+            {
+                PairPolicy? policy = policyStore is null ? null : await policyStore.GetPolicyAsync(peerDeviceId, ct).ConfigureAwait(false);
+                if (policy is not { MaySendPrompts: true })
+                {
+                    return RouteOutcome.NotAuthorized;
+                }
+
+                if (message.Body.ValueKind == JsonValueKind.Object &&
+                    message.Body.TryGetProperty("away", out JsonElement awayEl) &&
+                    awayEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                {
+                    claudeQuestions.Forwarding.Set(awayEl.GetBoolean());
+                }
+
+                await claudeQuestions.SendAwayStateAsync(peerDeviceId, ct).ConfigureAwait(false);
+                return RouteOutcome.Handled;
+            });
+        }
+
         router.Register("permission.decision", async (peerDeviceId, message, ct) =>
         {
             string requestId = message.Body.GetProperty("requestId").GetString()!;

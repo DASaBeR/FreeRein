@@ -292,6 +292,8 @@ public sealed class ClaudeApprovalTests : IDisposable
             return ValueTask.CompletedTask;
         }
 
+        public ValueTask PushAwayStateAsync(string peerDeviceId, bool away, int waitMinutes, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
         /// <summary>Waits until <paramref name="distinct"/> different approvals were pushed; returns the newest id.</summary>
         public async Task<string> WaitForApprovalAsync(int distinct = 1)
         {

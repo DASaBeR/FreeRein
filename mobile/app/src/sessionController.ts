@@ -8,6 +8,7 @@ import {
   DiagnosticCode,
   MobileNetworkController,
   PeerEndpointBook,
+  PendingApprovalsStore,
   QuestionTabsStore,
   RelayAuthClient,
   RelayPairingError,
@@ -23,6 +24,7 @@ import {
   buildUnsubscribeSessionRequest,
   createRuntimeWebSocketFactory,
   decodeBase64Url,
+  describeApprovalEnd,
   describeConnectionStatus,
   diagnoseConnectionFailure,
   diagnosticMessage,
@@ -100,6 +102,12 @@ export interface PendingPermissionModal {
   readonly summary: string;
 }
 
+/** The Claude Code Away switch as the PC reports it (Phase 11C-5). */
+export interface ClaudeAwayState {
+  readonly away: boolean;
+  readonly waitMinutes: number;
+}
+
 export interface AvailableProjectItem {
   readonly projectId: string;
   readonly displayName: string;
@@ -119,6 +127,12 @@ export interface SessionSnapshot {
   readonly statusMessage: string;
   readonly pendingSas: PendingSasPrompt | null;
   readonly pendingPermission: PendingPermissionModal | null;
+  /** Approvals waiting, including the one shown (several Claude Code sessions can ask at once). */
+  readonly pendingPermissionCount: number;
+  /** Sessions with a question or approval waiting for the user, for "waiting for you" badges. */
+  readonly waitingSessionIds: readonly string[];
+  /** The Claude Code Away switch, or null until the PC reports it (older Companion, or no right to see it). */
+  readonly claudeAway: ClaudeAwayState | null;
   readonly consoleLines: string[];
   readonly activeSessionId: string | null;
   readonly selectedProjectId: string | null;
@@ -194,7 +208,8 @@ export class MobileSessionController {
   private relayClient: RelayAuthClient | null = null;
   private pairedPc: StoredPairedPc | null = null;
   private pendingSas: PendingSasPrompt | null = null;
-  private pendingPermission: PendingPermissionModal | null = null;
+  private readonly approvals = new PendingApprovalsStore();
+  private claudeAway: ClaudeAwayState | null = null;
   private consoleLines: string[] = [];
   private activeSessionId: string | null = null;
   private activeBridgedSessionId: string | null = null;
@@ -238,9 +253,18 @@ export class MobileSessionController {
     return () => this.listeners.delete(listener);
   }
 
+  /**
+   * Which questions the Question Tabs show: the open session's, or every session's while a question waits somewhere
+   * else (a Claude Code session in VS Code asking while the user is away), so nothing waits unseen.
+   */
+  private questionScope(): string | null {
+    return this.questionStore.hasPendingOutside(this.activeSessionId) ? null : this.activeSessionId;
+  }
+
   getSnapshot(): SessionSnapshot {
-    const activeQuestions = this.questionStore.listQuestions(this.activeSessionId);
-    const activeQId = this.questionStore.getActiveQuestionId(this.activeSessionId);
+    const questionScope = this.questionScope();
+    const activeQuestions = this.questionStore.listQuestions(questionScope);
+    const activeQId = this.questionStore.getActiveQuestionId(questionScope);
     const connStatus = describeConnectionStatus({
       connected: this.channel !== null,
       connecting: this.connecting,
@@ -274,7 +298,10 @@ export class MobileSessionController {
       lastRttMs: this.lastRttMs,
       statusMessage: this.statusMessage,
       pendingSas: this.pendingSas,
-      pendingPermission: this.pendingPermission,
+      pendingPermission: this.approvals.first(),
+      pendingPermissionCount: this.approvals.list().length,
+      waitingSessionIds: [...new Set([...this.questionStore.pendingSessionIds(), ...this.approvals.sessionIds()])],
+      claudeAway: this.claudeAway,
       consoleLines: this.consoleLines,
       activeSessionId: this.activeSessionId,
       selectedProjectId: effectiveProject,
@@ -297,7 +324,7 @@ export class MobileSessionController {
       activeRawOutput: this.activeSessionId ? this.activityStore.getRawOutput(this.activeSessionId) : '',
       questions: activeQuestions,
       activeQuestionId: activeQId,
-      pendingQuestionCount: this.questionStore.getPendingCount(this.activeSessionId),
+      pendingQuestionCount: this.questionStore.getPendingCount(questionScope),
       unseenQuestionCount: this.questionStore.getUnseenCount(),
       activeQuestionDraft: activeQId ? this.questionStore.getDraft(activeQId) : null,
       recentNotification: this.recentNotification,
@@ -1048,6 +1075,8 @@ export class MobileSessionController {
         p.submissionId.slice(0, 64),
       );
       this.questionStore.markSubmitted(p.questionId, p.formattedSummary);
+      // Like VS Code's question form: after one answer, go on to the next unanswered question.
+      this.questionStore.jumpToNextPending(this.questionScope());
       this.statusMessage = 'Answer sent to your agent';
       this.emit();
       return true;
@@ -1062,7 +1091,7 @@ export class MobileSessionController {
   }
 
   async resolvePermission(decision: 'allow' | 'deny', scope = 'once'): Promise<void> {
-    const req = this.pendingPermission;
+    const req = this.approvals.first();
     if (!this.channel || !req) return;
     if (decision === 'allow' && !(await this.ensureBiometric('permission_decision'))) {
       return;
@@ -1073,7 +1102,17 @@ export class MobileSessionController {
       `pm-${req.requestId}`,
     );
     this.appendConsole(`[permission ${req.requestId}: ${decision}]`);
-    this.pendingPermission = null;
+    this.approvals.end(req.requestId);
+    this.emit();
+  }
+
+  /** Turns the Claude Code Away switch on or off on the PC (Phase 11C-5); the PC replies with the new state. */
+  async setClaudeAway(away: boolean): Promise<void> {
+    if (!this.channel) return;
+    await this.channel.send('claude.away', {away}, 'claude-away');
+    this.statusMessage = away
+      ? "You're away: Claude Code's questions and approvals come here"
+      : "You're back: Claude Code asks in VS Code";
     this.emit();
   }
 
@@ -1313,6 +1352,21 @@ export class MobileSessionController {
             const st = String(msg.body.status ?? 'answered') as AgentQuestion['status'] | 'error';
             const message = typeof msg.body.message === 'string' ? msg.body.message : null;
             this.questionStore.applyRemoteState(msg.body.questionId, st, message);
+          } else if (rType === 'permission_state' && typeof msg.body.requestId === 'string') {
+            // Decided on another device or the PC, expired, or moved back to VS Code: close the card.
+            const wasWaiting = this.approvals.list().some(a => a.requestId === msg.body.requestId);
+            this.approvals.end(msg.body.requestId);
+            if (wasWaiting) {
+              this.statusMessage = describeApprovalEnd(
+                String(msg.body.status ?? ''),
+                typeof msg.body.message === 'string' ? msg.body.message : null,
+              );
+            }
+          } else if (rType === 'claude_away' && typeof msg.body.away === 'boolean') {
+            this.claudeAway = {
+              away: msg.body.away,
+              waitMinutes: typeof msg.body.waitMinutes === 'number' ? msg.body.waitMinutes : 60,
+            };
           }
           }
         } else if (msg.kind === 'agent.stream') {
@@ -1342,13 +1396,15 @@ export class MobileSessionController {
           const sid = String(msg.body.sessionId ?? this.activeSessionId ?? '');
           const tool = String(msg.body.tool ?? 'tool');
           const summary = String(msg.body.summary ?? 'Agent requested permission');
-          this.pendingPermission = {
+          const added = this.approvals.upsert({
             requestId: String(msg.body.requestId ?? ''),
             sessionId: sid,
             tool,
             summary,
-          };
-          this.emitNotification('approval', {sessionId: sid, sensitiveDetail: `${tool}: ${summary}`});
+          });
+          if (added) {
+            this.emitNotification('approval', {sessionId: sid, sensitiveDetail: `${tool}: ${summary}`});
+          }
         } else if (msg.kind === 'error') {
           const code = String(msg.body.code ?? 'ERROR');
           if (code === 'RESUME_GAP') {

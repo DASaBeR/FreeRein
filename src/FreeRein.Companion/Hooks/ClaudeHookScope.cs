@@ -42,6 +42,21 @@ public sealed class ClaudeHookScope(ProjectRegistry projects, IPairStore pairs, 
     public Task<IReadOnlyList<string>> ApprovalDevicesAsync(string projectId, CancellationToken ct) =>
         DevicesAsync(projectId, p => p.MayApprovePermissions, ct);
 
+    /// <summary>Devices that may see and change the Away switch (any workspace).</summary>
+    public async Task<IReadOnlyList<string>> AwayDevicesAsync(CancellationToken ct)
+    {
+        var result = new List<string>();
+        foreach (PairedDeviceRecord device in await pairs.ListAsync(ct).ConfigureAwait(false))
+        {
+            if (!device.IsRevoked && await policies.GetPolicyAsync(device.DeviceId, ct).ConfigureAwait(false) is { MaySendPrompts: true })
+            {
+                result.Add(device.DeviceId);
+            }
+        }
+
+        return result;
+    }
+
     private async Task<IReadOnlyList<string>> DevicesAsync(string projectId, Func<PairPolicy, bool> right, CancellationToken ct)
     {
         var result = new List<string>();

@@ -170,6 +170,25 @@ export function ChatTranscriptView({
                 );
               }
 
+              // A question Claude is asking in VS Code right now (Away off): shown read-only, never answerable here.
+              if (item.kind === 'tool_call' && item.toolName === 'AskUserQuestion' && item.status === 'running') {
+                return (
+                  <View key={item.id} style={styles.askCard} accessibilityRole="summary">
+                    <Text style={styles.askTitle}>Claude is asking in VS Code</Text>
+                    {item.toolInput ? (
+                      <Text style={styles.askBody} selectable>
+                        {item.toolInput}
+                      </Text>
+                    ) : (
+                      <Text style={styles.askBody}>{item.toolSummary || item.markdown}</Text>
+                    )}
+                    <Text style={styles.askHint}>
+                      Answer it in VS Code on your PC. To answer questions here instead, turn on "I'm away" before Claude asks.
+                    </Text>
+                  </View>
+                );
+              }
+
               if (item.kind === 'tool_call') {
                 const running = item.status === 'running';
                 const failed = item.status === 'error';
@@ -422,6 +441,18 @@ const styles = StyleSheet.create({
   toolBadgeTextError: {color: C.error},
   toolSummary: {fontSize: 13, fontWeight: '600', color: C.textPrimary},
   toolNameMeta: {fontSize: 11, color: C.textSecondary, fontFamily: 'monospace'},
+  askCard: {
+    borderWidth: 1,
+    borderColor: C.coral,
+    borderLeftWidth: 4,
+    borderRadius: 10,
+    backgroundColor: C.coralSoft,
+    padding: 12,
+    marginVertical: 6,
+  },
+  askTitle: {fontSize: 14, fontWeight: '700', color: C.coralText, marginBottom: 6},
+  askBody: {fontSize: 13, color: C.textPrimary, lineHeight: 19},
+  askHint: {fontSize: 12, color: C.textSecondary, marginTop: 8},
   toolBody: {
     backgroundColor: C.terminalBg,
     borderTopWidth: 1,

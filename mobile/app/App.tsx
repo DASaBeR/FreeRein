@@ -195,7 +195,7 @@ export default function App() {
         <View style={styles.navBar} accessibilityRole="tablist">
           {(
             [
-              {id: 'chat', label: 'Chat', badge: snap?.pendingQuestionCount ?? 0},
+              {id: 'chat', label: 'Chat', badge: (snap?.pendingQuestionCount ?? 0) + (snap?.pendingPermissionCount ?? 0)},
               {id: 'projects', label: 'Projects', badge: 0},
               {id: 'connect', label: 'Connect', badge: 0},
               {id: 'settings', label: 'Settings', badge: 0},
@@ -247,6 +247,36 @@ export default function App() {
                   <TouchableOpacity onPress={() => void controller?.syncWorkspaceCatalog()}>
                     <Text style={styles.linkText}>Refresh</Text>
                   </TouchableOpacity>
+                </View>
+              ) : null}
+
+              {/* Claude Code Away switch (Phase 11C-5): on = questions and approvals come here instead of VS Code */}
+              {snap?.claudeAway ? (
+                <View style={styles.awayBar}>
+                  <View style={{flex: 1}}>
+                    <Text style={styles.awayTitle}>Claude Code: I'm away</Text>
+                    <Text style={styles.awayHint}>
+                      {snap.claudeAway.away
+                        ? `Questions and approvals come here. Claude waits up to ${snap.claudeAway.waitMinutes} min.`
+                        : 'Off: Claude Code asks in VS Code on your PC.'}
+                    </Text>
+                  </View>
+                  <Switch
+                    value={snap.claudeAway.away}
+                    onValueChange={v => void controller?.setClaudeAway(v)}
+                    disabled={!snap.connected}
+                    accessibilityLabel="I'm away: send Claude Code questions and approvals to this device"
+                  />
+                </View>
+              ) : null}
+
+              {snap && snap.waitingSessionIds.length > 0 ? (
+                <View style={styles.waitingBanner} accessibilityRole="alert">
+                  <Text style={styles.waitingBannerText}>
+                    Claude is waiting for you
+                    {snap.pendingPermissionCount > 0 ? ` · ${snap.pendingPermissionCount} approval${snap.pendingPermissionCount === 1 ? '' : 's'}` : ''}
+                    {snap.pendingQuestionCount > 0 ? ` · ${snap.pendingQuestionCount} question${snap.pendingQuestionCount === 1 ? '' : 's'}` : ''}
+                  </Text>
                 </View>
               ) : null}
 
@@ -357,6 +387,7 @@ export default function App() {
                   sessions={snap?.bridgedSessions ?? []}
                   allSessions={snap?.allBridgedSessions ?? []}
                   activeSessionId={snap?.activeSessionId ?? null}
+                  waitingSessionIds={snap?.waitingSessionIds ?? []}
                   onSelectProject={pid => controller?.selectProject(pid)}
                   onOpenSession={sid => {
                     void controller?.openBridgedSession(sid);
@@ -656,9 +687,16 @@ export default function App() {
           animationType="fade">
           <View style={styles.modalOverlay}>
             <View style={styles.modalCard}>
-              <Text style={styles.cardTitle}>Agent Requests Your Approval</Text>
+              <Text style={styles.cardTitle}>
+                Agent Requests Your Approval
+                {(snap?.pendingPermissionCount ?? 0) > 1 ? ` (1 of ${snap?.pendingPermissionCount})` : ''}
+              </Text>
               <Text style={styles.fieldLabel}>Action: {snap?.pendingPermission?.tool}</Text>
-              <Text style={styles.body}>{snap?.pendingPermission?.summary}</Text>
+              <ScrollView style={styles.approvalSummaryBox}>
+                <Text style={styles.approvalSummary} selectable>
+                  {snap?.pendingPermission?.summary}
+                </Text>
+              </ScrollView>
               <Text style={styles.muted}>Permissions are never approved automatically.</Text>
               <View style={styles.row}>
                 <TouchableOpacity
@@ -691,6 +729,38 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  awayBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginHorizontal: 12,
+    marginTop: 8,
+    padding: 12,
+    borderRadius: R.md,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.surfacePrimary,
+  },
+  awayTitle: {fontSize: 14, fontWeight: '700', color: C.textPrimary},
+  awayHint: {fontSize: 12, color: C.textSecondary, marginTop: 2},
+  waitingBanner: {
+    marginHorizontal: 12,
+    marginTop: 8,
+    padding: 10,
+    borderRadius: R.md,
+    backgroundColor: C.coralSoft,
+  },
+  waitingBannerText: {fontSize: 13, fontWeight: '700', color: C.coralText},
+  approvalSummaryBox: {
+    maxHeight: 220,
+    marginVertical: 8,
+    padding: 10,
+    borderRadius: R.md,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.bgMain,
+  },
+  approvalSummary: {fontFamily: 'monospace', fontSize: 12, color: C.textPrimary},
   root: {flex: 1, backgroundColor: C.bgMain},
   header: {
     flexDirection: 'row',
