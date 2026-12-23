@@ -35,6 +35,9 @@ public static class ClaudeApprovalMapper
             "NotebookEdit" => Join(Str(toolInput, "notebook_path"), Snippet(Str(toolInput, "new_source"))),
             "WebFetch" => Join(Str(toolInput, "url"), Str(toolInput, "prompt")),
             "WebSearch" => Str(toolInput, "query") ?? string.Empty,
+
+            // Codex (11C-6): a patch is sent as tool_input.command.
+            "apply_patch" => Str(toolInput, "command") ?? string.Empty,
             _ => toolInput.ValueKind == JsonValueKind.Undefined ? string.Empty : toolInput.GetRawText(),
         };
 
@@ -105,6 +108,12 @@ public sealed class ClaudeApprovalBroker : IDisposable
     public const string UnansweredMessage =
         "The user has not approved this yet, so it was not run. End your turn and ask again when the user next writes.";
 
+    /// <summary>Agent label of Claude Code approvals.</summary>
+    public const string ClaudeAgent = "Claude Code";
+
+    /// <summary>Agent label of Codex approvals (11C-6).</summary>
+    public const string CodexAgent = "Codex";
+
     /// <summary>Message given to Claude when the user denied the call.</summary>
     public const string DeniedMessage = "The user denied this in FreeRein.";
 
@@ -159,7 +168,7 @@ public sealed class ClaudeApprovalBroker : IDisposable
     public IReadOnlyList<ClaudeOpenApproval> ListOpen() =>
         pending.Values
             .OrderBy(p => p.AskedAt)
-            .Select(p => new ClaudeOpenApproval(p.RequestId, p.SessionId, p.ProjectId, p.Tool, p.Summary, p.AskedAt, p.WaitsUntil))
+            .Select(p => new ClaudeOpenApproval(p.RequestId, p.SessionId, p.ProjectId, p.Tool, p.Summary, p.AskedAt, p.WaitsUntil, p.Agent))
             .ToList();
 
     /// <summary>
@@ -192,15 +201,18 @@ public sealed class ClaudeApprovalBroker : IDisposable
             }
 
             p.AddRecipient(peerDeviceId);
-            await notifier.PushApprovalAsync(peerDeviceId, p.RequestId, p.SessionId, p.Tool, p.Summary, cancellationToken).ConfigureAwait(false);
+            await notifier.PushApprovalAsync(peerDeviceId, p.RequestId, p.SessionId, p.DeviceTool, p.Summary, cancellationToken).ConfigureAwait(false);
         }
     }
 
     /// <summary>
-    /// Handles a <c>PermissionRequest</c> hook call. Returns the hook response JSON, or <see langword="null"/> for
-    /// "no decision" (VS Code asks as usual).
+    /// Handles a <c>PermissionRequest</c> hook call from Claude Code or Codex (same input fields and response shape).
+    /// Returns the hook response JSON, or <see langword="null"/> for "no decision" (the agent asks as usual).
     /// </summary>
-    public async Task<string?> HandlePermissionRequestAsync(JsonElement hookInput, CancellationToken cancellationToken)
+    /// <param name="hookInput">The hook's JSON input.</param>
+    /// <param name="cancellationToken">Cancelled when the agent drops the hook request.</param>
+    /// <param name="agent"><see cref="ClaudeAgent"/> or <see cref="CodexAgent"/>; shown with the tool and audited.</param>
+    public async Task<string?> HandlePermissionRequestAsync(JsonElement hookInput, CancellationToken cancellationToken, string agent = ClaudeAgent)
     {
         string? tool = ReadString(hookInput, "tool_name");
         string? sessionId = ReadString(hookInput, "session_id");
@@ -231,18 +243,18 @@ public sealed class ClaudeApprovalBroker : IDisposable
         TimeSpan wait = maxWait ?? forwarding.Wait;
         DateTimeOffset askedAt = timeProvider.GetUtcNow();
         string requestId = RequestIdPrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
-        var p = new PendingApproval(requestId, sessionId, project.ProjectId, tool, summary, askedAt, askedAt + wait, recipients);
+        var p = new PendingApproval(requestId, sessionId, project.ProjectId, tool, summary, askedAt, askedAt + wait, recipients, agent);
         pending[requestId] = p;
         try
         {
             foreach (string peer in recipients)
             {
-                await notifier.PushApprovalAsync(peer, requestId, sessionId, tool, summary, CancellationToken.None).ConfigureAwait(false);
+                await notifier.PushApprovalAsync(peer, requestId, sessionId, p.DeviceTool, summary, CancellationToken.None).ConfigureAwait(false);
             }
 
             if (forwarding.PcNotifications)
             {
-                desktopAlert.ShowQuestion($"approval for {tool}", summary.Split('\n')[0]);
+                desktopAlert.ShowQuestion($"approval for {p.DeviceTool}", summary.Split('\n')[0]);
             }
 
             Task timeout = Task.Delay(wait, timeProvider, cancellationToken);
@@ -303,11 +315,12 @@ public sealed class ClaudeApprovalBroker : IDisposable
         if (audit is not null)
         {
             // Metadata only: the tool name stands in for the agent; the command or file is never logged.
+            // The kind tells Claude Code and Codex apart.
             await audit.AppendAsync(
                 new AuditEntry(
                     timeProvider.GetUtcNow(),
                     peer,
-                    "claude.approval",
+                    p.Agent == CodexAgent ? "codex.approval" : "claude.approval",
                     0,
                     null,
                     RouteOutcome.Handled,
@@ -354,7 +367,8 @@ public sealed class ClaudeApprovalBroker : IDisposable
         string summary,
         DateTimeOffset askedAt,
         DateTimeOffset waitsUntil,
-        IReadOnlyList<string> recipients)
+        IReadOnlyList<string> recipients,
+        string agent)
     {
         private readonly object gate = new();
         private readonly HashSet<string> recipients = new(recipients, StringComparer.Ordinal);
@@ -368,6 +382,11 @@ public sealed class ClaudeApprovalBroker : IDisposable
         public string Tool { get; } = tool;
 
         public string Summary { get; } = summary;
+
+        public string Agent { get; } = agent;
+
+        // What a device card shows as the tool: Codex approvals say so, Claude Code's keep the plain tool name.
+        public string DeviceTool => Agent == ClaudeAgent ? Tool : $"{Agent}: {Tool}";
 
         public DateTimeOffset AskedAt { get; } = askedAt;
 
@@ -401,6 +420,7 @@ public sealed class ClaudeApprovalBroker : IDisposable
 /// <param name="Summary">The command, file or address.</param>
 /// <param name="AskedAt">When Claude asked.</param>
 /// <param name="WaitsUntil">When the call is denied for lack of a decision.</param>
+/// <param name="Agent">Which agent asks: Claude Code or Codex.</param>
 public sealed record ClaudeOpenApproval(
     string RequestId,
     string SessionId,
@@ -408,4 +428,5 @@ public sealed record ClaudeOpenApproval(
     string Tool,
     string Summary,
     DateTimeOffset AskedAt,
-    DateTimeOffset WaitsUntil);
+    DateTimeOffset WaitsUntil,
+    string Agent = ClaudeApprovalBroker.ClaudeAgent);

@@ -24,6 +24,9 @@ public sealed class ClaudeHookSecretStore
         path = Path.Combine(dataDir, "hooks", "claude-hook-secret");
     }
 
+    /// <summary>Where the secret is kept (the Codex forwarder reads it from here at run time).</summary>
+    public string FilePath => path;
+
     /// <summary>Returns the secret, creating it (32 random bytes, base64url) on first use.</summary>
     public string GetOrCreate()
     {

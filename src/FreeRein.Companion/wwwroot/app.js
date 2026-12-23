@@ -17,6 +17,8 @@
     relayBusy: false,
     claudeHooks: null,
     claudeHooksBusy: false,
+    codexHooks: null,
+    codexHooksBusy: false,
   };
 
   function esc(str) {
@@ -94,7 +96,7 @@
   }
 
   async function refreshAll() {
-    const [diagR, pairsR, polR, projR, bridgeSessR, bridgeProvR, sasR, auditR, relayR, hooksR, awayR, cqR, caR] = await Promise.all([
+    const [diagR, pairsR, polR, projR, bridgeSessR, bridgeProvR, sasR, auditR, relayR, hooksR, awayR, cqR, caR, codexR] = await Promise.all([
       fetchJson('/api/diagnostics'),
       fetchJson('/api/pairs'),
       fetchJson('/api/policies'),
@@ -108,6 +110,7 @@
       fetchJson('/api/hooks/claude/away'),
       fetchJson('/api/hooks/claude/questions'),
       fetchJson('/api/hooks/claude/approvals'),
+      fetchJson('/api/hooks/codex'),
     ]);
 
     if (diagR.ok) state.diag = diagR.data;
@@ -123,6 +126,7 @@
     if (awayR.ok) state.claudeAway = awayR.data;
     if (cqR.ok) state.claudeQuestions = cqR.data || [];
     if (caR.ok) state.claudeApprovals = caR.data || [];
+    if (codexR.ok) state.codexHooks = codexR.data;
 
     renderTopBar();
     renderOnboarding();
@@ -130,6 +134,7 @@
     renderDevicesAndPolicy();
     renderRelay();
     renderClaudeHooks();
+    renderCodexHooks();
     renderClaudeAway();
     renderClaudeQuestions();
     renderProjectsAndProviders();
@@ -609,6 +614,60 @@
 
   function installClaudeHooks() { return changeClaudeHooks('install'); }
 
+  // ---- Codex approvals hook (Phase 11C-6) ----
+
+  function renderCodexHooks() {
+    const h = state.codexHooks;
+    const pill = document.getElementById('codexHooksPill');
+    const details = document.getElementById('codexHooksDetails');
+    if (!h || !pill || !details) return;
+
+    const [label, cls] = CLAUDE_HOOK_STATE_LABEL[h.state] || [h.state, ''];
+    pill.className = `pill ${cls}`;
+    pill.textContent = label;
+
+    const busy = state.codexHooksBusy ? 'disabled' : '';
+    const last = h.lastCall
+      ? `<div class="muted">Last Codex hook call: ${h.lastCall.toolName ? esc(h.lastCall.toolName) : esc(h.lastCall.event)} at ${esc(new Date(h.lastCall.atUtc).toLocaleTimeString())}</div>`
+      : (h.state === 'installed' ? '<div class="muted">No Codex hook call yet. If Codex asks for approval and nothing appears here, trust the hook in Codex first.</div>' : '');
+    const error = h.error ? `<div class="q-feedback error" style="margin-top:10px;">${esc(h.error)}</div>` : '';
+    const buttons = h.state === 'installed'
+      ? `<button class="btn btn-ghost" onclick="changeCodexHooks('uninstall')" ${busy}>Disconnect Codex</button>`
+      : `<button class="btn" onclick="changeCodexHooks('install')" ${busy}>${h.state === 'outdated' ? 'Update Codex connection' : 'Connect Codex'}</button>`
+        + (h.state === 'outdated' ? ` <button class="btn btn-ghost" onclick="changeCodexHooks('uninstall')" ${busy}>Disconnect</button>` : '');
+    details.innerHTML = `
+      <div class="muted">Hooks file: <span class="mono">${esc(h.hooksPath || '')}</span></div>
+      ${last}
+      ${error}
+      <div class="btn-row" style="margin-top:10px;">${buttons}</div>`;
+  }
+
+  async function changeCodexHooks(action) {
+    if (state.codexHooksBusy) return;
+    state.codexHooksBusy = true;
+    renderCodexHooks();
+    const feedback = document.getElementById('codexHooksFeedback');
+    try {
+      const res = await fetchJson(`/api/hooks/codex/${action}`, { method: 'POST' });
+      const d = res.data || {};
+      if (d.status) state.codexHooks = d.status;
+      if (!res.ok) {
+        if (feedback) feedback.innerHTML = `<div class="q-feedback error"><strong>${esc(d.error || 'Could not change the Codex hooks.')}</strong></div>`;
+        return;
+      }
+      const backup = d.backupPath ? `<br />Backup of your previous hooks file: <span class="mono">${esc(d.backupPath)}</span>` : '';
+      if (feedback) {
+        feedback.innerHTML = action === 'install'
+          ? `<div class="q-feedback success">Codex is connected. One more step in Codex: open <span class="mono">/hooks</span> (CLI) or Settings &gt; Hooks (app) and trust the FreeRein hook. Until then Codex skips it and asks as usual.${backup}</div>`
+          : `<div class="q-feedback success">Codex is disconnected. Approvals stay in Codex.${backup}</div>`;
+      }
+      showToast(action === 'install' ? 'Codex connected: trust the hook in Codex' : 'Codex disconnected');
+    } finally {
+      state.codexHooksBusy = false;
+      renderCodexHooks();
+    }
+  }
+
   // ---- Away switch and "Claude is waiting" panel (Phase 11C-3) ----
 
   // A value for an inline handler: a JSON string literal, entity-escaped for the attribute.
@@ -728,7 +787,7 @@
     return `
       <div style="padding:12px 0;border-top:1px solid var(--border);">
         <div class="muted" style="margin-bottom:8px;">Workspace <strong>${esc(a.projectId)}</strong> · waits until ${esc(until)}, then it is denied</div>
-        <p class="q-prompt">Claude wants to use <span class="mono">${esc(a.tool)}</span></p>
+        <p class="q-prompt">${a.agent === 'Codex' ? 'Codex' : 'Claude'} wants to use <span class="mono">${esc(a.tool)}</span></p>
         <pre class="mono" style="white-space:pre-wrap;max-height:240px;overflow:auto;background:var(--bg-main);border:1px solid var(--border);border-radius:var(--radius-md);padding:10px;">${esc(a.summary)}</pre>
         <div class="btn-row" style="margin-top:10px;">
           <button class="btn" onclick="decideClaudeApproval(${id}, 'allow')">Allow once</button>
@@ -740,7 +799,8 @@
 
   async function decideClaudeApproval(requestId, decision) {
     const a = (state.claudeApprovals || []).find(x => x.requestId === requestId);
-    if (decision === 'allow' && !window.confirm(`Allow Claude to run ${a ? a.tool : 'this tool'} once?`)) return;
+    const who = a && a.agent === 'Codex' ? 'Codex' : 'Claude';
+    if (decision === 'allow' && !window.confirm(`Allow ${who} to run ${a ? a.tool : 'this tool'} once?`)) return;
     const res = await fetchJson(`/api/hooks/claude/approvals/${encodeURIComponent(requestId)}/decision`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1326,6 +1386,7 @@
     forgetRelay,
     installClaudeHooks,
     uninstallClaudeHooks,
+    changeCodexHooks,
     setClaudeAway,
     saveClaudeWait,
     selectClaudeTab,

@@ -325,6 +325,7 @@ When Claude Code runs in VS Code (or the CLI) and asks a question (`AskUserQuest
 - **Done 2026-12-23** (see "11C-5 result"), except the test on a real phone.
 
 **11C-6 — Codex approvals** through its `PermissionRequest` hook (allow/deny only).
+- **Done 2026-12-23** (see "11C-6 result"), except the test with a real Codex session.
 
 **11C-7 — Spike: live view in VS Code and Stop.** This is the risky part, done separately. Ideas to test (unverified):
 - **Live view:** while Away, a `Stop` hook waits for the next browser prompt and returns `decision: "block"` with the prompt as the reason, so Claude goes on in the same VS Code panel.
@@ -475,6 +476,38 @@ Verification:
 Not checked:
 - The whole flow on a phone browser through the Relay. That needs the new Companion running on the PC and a Relay image with the new web build. This is the final phone test of Phase 11C, and it also covers the 11C-4 live approval check.
 
+### 11C-6 result (2026-12-23)
+
+Facts about Codex hooks (official docs, codex-cli 0.123.0 installed here):
+- Codex runs only `command` hooks (and `mcp_tool`), never `http`.
+- The user hooks file is `$CODEX_HOME/hooks.json`, else `~/.codex/hooks.json`.
+- `PermissionRequest` has the same input fields and the same answer shape as Claude Code's (`tool_name`, `tool_input`, `cwd`, `session_id`; `decision.behavior` allow/deny with a `message`). Patches come as `apply_patch` with the patch text in `tool_input.command`.
+- Codex runs a non-managed hook only after the user trusts it (`/hooks` in the CLI, Settings > Hooks in the app). Trust is tied to the hook's content.
+
+| Piece | Where |
+|---|---|
+| Shared settings-file helper: strict JSON, timestamped backup, atomic replace, removal of emptied containers. The Claude Code installer now uses it too. | `Hooks/HookSettingsFile.cs`, `Hooks/ClaudeHookInstaller.cs` |
+| Forwarder: a Windows PowerShell script in `<DataDir>/hooks/freerein-codex-permission-request.ps1` (UTF-8 with BOM, for PowerShell 5.1). It reads the hook secret from its file at run time, so the secret is not in `hooks.json`. It posts the input to the Companion and prints the answer. On any error, or with no decision, it prints nothing and exits 0, so Codex asks as usual. | `Hooks/CodexHookInstaller.cs` |
+| Installer: one `PermissionRequest` entry (no matcher, `command` runs the forwarder). The entry is recognised by the script's file name. Its timeout is fixed at the longest wait plus the margin (10 860 s), because a changing timeout would make the user trust the hook again. The broker still ends the wait at the user's own wait. Status is Installed/Outdated/NotInstalled/Unreadable, and also checks that the script is there and unchanged. Option `CodexHooksPath`. | `Hooks/CodexHookInstaller.cs`, `CompanionOptions` |
+| Endpoint `POST /hooks/codex/permission-request` (same secret and checks) goes to the approval broker as agent "Codex". Its last call is shown on its own (`/api/hooks/codex`). | `Hooks/ClaudeHookGateway.cs` |
+| Broker: an agent label per approval. Device cards show `Codex: <tool>` (the phone needs no change), the dashboard says "Codex wants to use…", `ClaudeOpenApproval.Agent`, audit kind `codex.approval`. The summary shows the patch for `apply_patch`. Same rules as Claude Code: Away on, approved workspace, devices with the approval right, deny on timeout. | `Hooks/ClaudeApprovalBroker.cs` |
+| Dashboard: "Codex approvals" card with Connect/Update/Disconnect and the trust step. APIs `GET /api/hooks/codex`, `POST /api/hooks/codex/install`, `POST /api/hooks/codex/uninstall`. | `wwwroot/index.html`, `wwwroot/app.js`, `Program.cs` |
+
+Verification:
+- .NET **459/459**. New tests cover:
+  - the installer: fresh file, other hooks kept, backup, idempotent, uninstall restoring the structure, outdated after a port change or an edited script, refusing non-strict files;
+  - the endpoint: secret, no decision, metadata only;
+  - the dashboard API;
+  - Codex labelling and audit in the broker, and the `apply_patch` summary;
+  - the real forwarder run by Windows PowerShell against a raw local HTTP server: it sends the body and the secret header, prints the answer with non-ASCII text intact, and prints nothing (exit 0) when the Companion is down or has no decision.
+- Live on a throwaway Companion (port 47390, scratch data folder and hooks file): Connect wrote the entry, and the exact `command` string from `hooks.json` reached the Companion when launched through `cmd.exe /c` and when launched directly. Disconnect removed the entry and the script.
+
+Not checked:
+- A real Codex session. The user has to trust the hook in Codex first, and the session runs on their Codex account.
+- Which shell Codex uses for hook commands on Windows (undocumented). cmd and a direct launch work; a PowerShell host was not confirmed.
+- What Codex does when the hook times out or exits non-zero for `PermissionRequest` (undocumented). The forwarder always exits 0.
+- If the user's `config.toml` also has a `[hooks]` table, Codex warns that one layer uses both files. FreeRein doesn't check for this.
+
 ## Progress log
 
 | Date | Section | Result |
@@ -491,3 +524,4 @@ Not checked:
 | 2026-12-23 | 11C-3 | Remembered Away switch and wait, re-delivery on reconnect, "Answer in VS Code instead", dashboard panel, Windows notification (see "11C-3 result"). .NET 434/434. Live: notification shown, transcript timing and deny reason confirmed; VS Code ignores the hook status text. |
 | 2026-12-23 | 11C-4 | Tool approvals to devices and the dashboard with first-decision-wins, deny on timeout and audit (see "11C-4 result"). .NET 444/444. Live approval check blocked by auto mode; still open. |
 | 2026-12-23 | 11C-5 | Browser Away switch (new `claude.away` kind), questions across sessions, several approvals closing on decisions elsewhere, waiting badges, read-only VS Code question card (see "11C-5 result"). .NET 448/448, TS 145/145, web build clean. Phone test open. |
+| 2026-12-23 | 11C-6 | Codex approvals through a `PermissionRequest` command hook and a PowerShell forwarder; dashboard Connect card with the Codex trust step; shared settings-file helper (see "11C-6 result"). .NET 459/459. Live: forwarder reached a throwaway Companion via cmd and a direct launch. Real Codex session open. |

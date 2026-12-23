@@ -53,6 +53,12 @@ public sealed class CompanionOptions
     public string? ClaudeSettingsPath { get; set; }
 
     /// <summary>
+    /// Codex hooks file that "Connect Codex" adds FreeRein's approval hook to (Phase 11C-6).
+    /// Default: <c>$CODEX_HOME/hooks.json</c>, else <c>~/.codex/hooks.json</c>.
+    /// </summary>
+    public string? CodexHooksPath { get; set; }
+
+    /// <summary>
     /// How long Claude Code waits for an answer from the user's devices, in minutes, until the user picks a wait in the
     /// dashboard (5–180). Default 60 (decision D11C-3).
     /// </summary>

@@ -53,12 +53,28 @@ public sealed class ClaudeHookGateway
             gateway.HandleAsync(ctx, "PreToolUse"));
         app.MapPost(ClaudeHookInstaller.PermissionRequestPath, (HttpContext ctx, ClaudeHookGateway gateway) =>
             gateway.HandleAsync(ctx, "PermissionRequest"));
+        app.MapPost(CodexHookInstaller.PermissionRequestPath, (HttpContext ctx, ClaudeHookGateway gateway) =>
+            gateway.HandleCodexAsync(ctx));
     }
 
-    /// <summary>Handles one hook request.</summary>
-    public async Task<IResult> HandleAsync(HttpContext context, string expectedEvent)
+    /// <summary>The most recent accepted Codex hook call, if any (11C-6).</summary>
+    public ClaudeHookCall? LastCodexCall { get; private set; }
+
+    /// <summary>Handles one Claude Code hook request.</summary>
+    public Task<IResult> HandleAsync(HttpContext context, string expectedEvent) =>
+        HandleCoreAsync(context, expectedEvent, ClaudeApprovalBroker.ClaudeAgent);
+
+    /// <summary>
+    /// Handles a Codex <c>PermissionRequest</c> hook (11C-6), forwarded by FreeRein's script because Codex has no
+    /// <c>http</c> hooks. Same secret, input and answer as Claude Code's approval hook.
+    /// </summary>
+    public Task<IResult> HandleCodexAsync(HttpContext context) =>
+        HandleCoreAsync(context, "PermissionRequest", ClaudeApprovalBroker.CodexAgent);
+
+    private async Task<IResult> HandleCoreAsync(HttpContext context, string expectedEvent, string agent)
     {
         ArgumentNullException.ThrowIfNull(context);
+        bool codex = agent == ClaudeApprovalBroker.CodexAgent;
         if (!secretStore.Matches(context.Request.Headers[ClaudeHookInstaller.TokenHeader].ToString()))
         {
             return Results.Unauthorized();
@@ -102,11 +118,19 @@ public sealed class ClaudeHookGateway
             return Results.BadRequest();
         }
 
-        lastCalls[expectedEvent] = new ClaudeHookCall(expectedEvent, Truncate(toolName, 80), Truncate(sessionId, 64), timeProvider.GetUtcNow());
+        var call = new ClaudeHookCall(expectedEvent, Truncate(toolName, 80), Truncate(sessionId, 64), timeProvider.GetUtcNow());
+        if (codex)
+        {
+            LastCodexCall = call;
+        }
+        else
+        {
+            lastCalls[expectedEvent] = call;
+        }
 
         // Questions go to the user's devices while they are away (11C-2). The hook request stays open until answered;
         // Claude Code dropping it cancels the cards.
-        if (questions is not null && expectedEvent == "PreToolUse" && toolName == "AskUserQuestion")
+        if (!codex && questions is not null && expectedEvent == "PreToolUse" && toolName == "AskUserQuestion")
         {
             string? decision = await questions.HandlePreToolUseAsync(root, context.RequestAborted).ConfigureAwait(false);
             if (decision is not null)
@@ -120,10 +144,10 @@ public sealed class ClaudeHookGateway
         // through (11C-1 finding; the approval broker refuses it too).
         if (approvals is not null && expectedEvent == "PermissionRequest" && toolName != "AskUserQuestion")
         {
-            string? decision = await approvals.HandlePermissionRequestAsync(root, context.RequestAborted).ConfigureAwait(false);
+            string? decision = await approvals.HandlePermissionRequestAsync(root, context.RequestAborted, agent).ConfigureAwait(false);
             if (decision is not null)
             {
-                return Results.Text(decision, "application/json");
+                return Results.Text(decision, "application/json; charset=utf-8");
             }
         }
 

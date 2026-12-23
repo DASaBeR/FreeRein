@@ -59,6 +59,12 @@ public sealed class ClaudeApprovalTests : IDisposable
     }
 
     [Fact]
+    public void Codex_patch_summary_is_the_patch_text()
+    {
+        Assert.Equal("*** Begin Patch\n*** Add File: a.txt", Summarize("apply_patch", """{"command":"*** Begin Patch\n*** Add File: a.txt"}"""));
+    }
+
+    [Fact]
     public void Summary_is_capped()
     {
         string summary = Summarize("Bash", $$"""{"command":"{{new string('x', 5000)}}"}""");
@@ -109,6 +115,25 @@ public sealed class ClaudeApprovalTests : IDisposable
         AuditEntry entry = Assert.Single(await h.Audit.ReadEntriesAsync());
         Assert.Equal(("claude.approval", phone, "allow", "Bash", ProjectId), (entry.Kind, entry.PeerDeviceId, entry.Decision, entry.Agent, entry.ProjectId));
         Assert.False(h.Broker.Owns(requestId));
+    }
+
+    [Fact]
+    public async Task Codex_approvals_say_codex_on_the_card_the_dashboard_and_in_the_audit()
+    {
+        await using Harness h = await Harness.CreateAsync(this);
+        Task<string?> call = h.Broker.HandlePermissionRequestAsync(HookInput(workspace), CancellationToken.None, ClaudeApprovalBroker.CodexAgent);
+        string requestId = await h.Notifier.WaitForApprovalAsync();
+
+        Assert.Equal("Codex: Bash", Assert.Single(h.Notifier.Approvals).Tool);
+        ClaudeOpenApproval open = Assert.Single(h.Broker.ListOpen());
+        Assert.Equal((ClaudeApprovalBroker.CodexAgent, "Bash"), (open.Agent, open.Tool));
+        Assert.True(h.Broker.Decide(requestId, "deny", ClaudeApprovalBroker.LocalPeer));
+
+        JsonNode decision = JsonNode.Parse((await call)!)!["hookSpecificOutput"]!;
+        Assert.Equal("PermissionRequest", (string?)decision["hookEventName"]);
+        Assert.Equal("deny", (string?)decision["decision"]!["behavior"]);
+        AuditEntry entry = Assert.Single(await h.Audit.ReadEntriesAsync());
+        Assert.Equal(("codex.approval", "deny", "Bash"), (entry.Kind, entry.Decision, entry.Agent));
     }
 
     [Fact]

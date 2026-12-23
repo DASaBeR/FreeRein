@@ -293,6 +293,15 @@ public sealed class Program
         builder.Services.AddSingleton(sp =>
         {
             CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            return new CodexHookInstaller(
+                string.IsNullOrWhiteSpace(opts.CodexHooksPath) ? CodexHookInstaller.DefaultHooksPath : opts.CodexHooksPath,
+                opts.DataDir,
+                opts.UiPort,
+                sp.GetRequiredService<ClaudeHookSecretStore>());
+        });
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
             return new ClaudeForwardingSwitch(opts.DataDir, opts.ClaudeDefaultWaitMinutes);
         });
         builder.Services.AddSingleton<IClaudeDesktopAlert>(sp => OperatingSystem.IsWindows() && !sp.GetRequiredService<IHostEnvironment>().IsEnvironment("Testing")
@@ -979,6 +988,14 @@ public sealed class Program
         app.MapPost("/api/hooks/claude/uninstall", (ClaudeHookInstaller installer, ClaudeHookGateway gateway) =>
             ToHookChangeResult(installer.Uninstall(), gateway.LastCallPerEvent));
 
+        // Codex approvals (11C-6): one PermissionRequest hook in ~/.codex/hooks.json that runs FreeRein's forwarder.
+        app.MapGet("/api/hooks/codex", (CodexHookInstaller installer, ClaudeHookGateway gateway) =>
+            Results.Ok(ToCodexHookDto(installer.GetStatus(), gateway.LastCodexCall)));
+        app.MapPost("/api/hooks/codex/install", (CodexHookInstaller installer, ClaudeHookGateway gateway) =>
+            ToCodexHookChangeResult(installer.Install(), gateway.LastCodexCall));
+        app.MapPost("/api/hooks/codex/uninstall", (CodexHookInstaller installer, ClaudeHookGateway gateway) =>
+            ToCodexHookChangeResult(installer.Uninstall(), gateway.LastCodexCall));
+
         app.MapGet("/api/relay", (CompanionRelayHub relayHub) => Results.Ok(ToRelayDto(relayHub.Status)));
 
         app.MapPost("/api/relay/connect", async (RelayConnectRequest req, CompanionRelayHub relayHub, CancellationToken ct) =>
@@ -1038,6 +1055,25 @@ public sealed class Program
         lastCall = calls.Count == 0 ? null : new { calls[0].Event, calls[0].ToolName, calls[0].AtUtc },
         recentCalls = calls.Select(c => new { c.Event, c.ToolName, c.AtUtc }),
     };
+
+    private static object ToCodexHookDto(ClaudeHookStatus status, ClaudeHookCall? last) => new
+    {
+        state = status.State switch
+        {
+            ClaudeHookState.Installed => "installed",
+            ClaudeHookState.Outdated => "outdated",
+            ClaudeHookState.Unreadable => "unreadable",
+            _ => "notInstalled",
+        },
+        hooksPath = status.SettingsPath,
+        error = status.Error,
+        lastCall = last is null ? null : new { last.Event, last.ToolName, last.AtUtc },
+    };
+
+    private static IResult ToCodexHookChangeResult(ClaudeHookChangeResult result, ClaudeHookCall? last) =>
+        result.Ok
+            ? Results.Ok(new { status = ToCodexHookDto(result.Status, last), backupPath = result.BackupPath })
+            : Results.Conflict(new { error = result.Error, status = ToCodexHookDto(result.Status, last) });
 
     private static object ToForwardingDto(ClaudeForwardingSwitch away) => new
     {

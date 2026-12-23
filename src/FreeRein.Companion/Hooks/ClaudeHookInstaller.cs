@@ -54,8 +54,6 @@ public sealed class ClaudeHookInstaller
     private const string QuestionStatusMessage = "FreeRein: answer on your phone or in the FreeRein dashboard";
     private const string ApprovalStatusMessage = "FreeRein: decide on your phone or in the FreeRein dashboard";
 
-    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
-
     private readonly string settingsPath;
     private readonly int port;
     private readonly ClaudeHookSecretStore secretStore;
@@ -173,84 +171,13 @@ public sealed class ClaudeHookInstaller
     private ClaudeHookChangeResult Refused(string error) =>
         new(false, new ClaudeHookStatus(ClaudeHookState.Unreadable, settingsPath, error), null, error);
 
-    private bool TryRead(out JsonObject? root, out string? error)
-    {
-        root = null;
-        error = null;
-        string text;
-        try
-        {
-            if (!File.Exists(settingsPath))
-            {
-                root = new JsonObject();
-                return true;
-            }
+    private bool TryRead(out JsonObject? root, out string? error) =>
+        HookSettingsFile.TryRead(settingsPath, out root, out error);
 
-            text = File.ReadAllText(settingsPath);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            error = $"Could not read {settingsPath}: {ex.Message}";
-            return false;
-        }
-
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            root = new JsonObject();
-            return true;
-        }
-
-        try
-        {
-            // Strict: no comments, no trailing commas. Rewriting a lenient parse would silently drop the user's comments.
-            JsonNode? node = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions
-            {
-                CommentHandling = JsonCommentHandling.Disallow,
-                AllowTrailingCommas = false,
-            });
-            if (node is JsonObject obj)
-            {
-                root = obj;
-                return true;
-            }
-
-            error = $"{settingsPath} does not hold a JSON object, so FreeRein left it unchanged.";
-            return false;
-        }
-        catch (JsonException ex)
-        {
-            error = $"{settingsPath} is not plain JSON (line {ex.LineNumber + 1}), so FreeRein left it unchanged. "
-                + "Remove comments or trailing commas, or add the hooks by hand.";
-            return false;
-        }
-    }
-
-    private ClaudeHookChangeResult Write(JsonObject root)
-    {
-        string? backup = null;
-        try
-        {
-            string dir = Path.GetDirectoryName(Path.GetFullPath(settingsPath))!;
-            Directory.CreateDirectory(dir);
-            if (File.Exists(settingsPath))
-            {
-                string stamp = timeProvider.GetUtcNow().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-                backup = $"{settingsPath}.freerein-{stamp}.bak";
-                File.Copy(settingsPath, backup, overwrite: true);
-            }
-
-            string tmp = settingsPath + ".freerein.tmp";
-            File.WriteAllText(tmp, root.ToJsonString(WriteOptions) + Environment.NewLine);
-            File.Move(tmp, settingsPath, overwrite: true);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            string error = $"Could not write {settingsPath}: {ex.Message}";
-            return new ClaudeHookChangeResult(false, GetStatusUnlocked(), backup, error);
-        }
-
-        return new ClaudeHookChangeResult(true, GetStatusUnlocked(), backup, null);
-    }
+    private ClaudeHookChangeResult Write(JsonObject root) =>
+        HookSettingsFile.TryWrite(settingsPath, root, timeProvider, out string? backup, out string? error)
+            ? new ClaudeHookChangeResult(true, GetStatusUnlocked(), backup, null)
+            : new ClaudeHookChangeResult(false, GetStatusUnlocked(), backup, error);
 
     private ClaudeHookStatus GetStatusUnlocked() =>
         TryRead(out JsonObject? root, out string? error)
@@ -304,102 +231,16 @@ public sealed class ClaudeHookInstaller
         && ReadString(headers, TokenHeader) == secretStore.GetOrCreate()
         && (hook["timeout"] as JsonValue)?.TryGetValue(out int t) == true && t == timeoutSeconds();
 
-    // Removes every FreeRein hook, then any group, event list or hooks object that became empty because of it.
-    private static bool RemoveOurs(JsonObject root)
-    {
-        if (root["hooks"] is not JsonObject hooks)
-        {
-            return false;
-        }
+    private static bool RemoveOurs(JsonObject root) => HookSettingsFile.RemoveHooks(root, IsOurs);
 
-        bool removed = false;
-        foreach (string eventName in hooks.Select(kv => kv.Key).ToList())
-        {
-            if (hooks[eventName] is not JsonArray groups)
-            {
-                continue;
-            }
-
-            bool removedHere = false;
-            for (int g = groups.Count - 1; g >= 0; g--)
-            {
-                if (groups[g] is not JsonObject group || group["hooks"] is not JsonArray list)
-                {
-                    continue;
-                }
-
-                int before = list.Count;
-                for (int h = list.Count - 1; h >= 0; h--)
-                {
-                    if (list[h] is JsonObject hook && IsOurs(hook))
-                    {
-                        list.RemoveAt(h);
-                    }
-                }
-
-                if (list.Count != before)
-                {
-                    removedHere = true;
-                    if (list.Count == 0)
-                    {
-                        groups.RemoveAt(g);
-                    }
-                }
-            }
-
-            if (removedHere)
-            {
-                removed = true;
-                if (groups.Count == 0)
-                {
-                    hooks.Remove(eventName);
-                }
-            }
-        }
-
-        if (removed && hooks.Count == 0)
-        {
-            root.Remove("hooks");
-        }
-
-        return removed;
-    }
-
-    private static IEnumerable<(JsonObject Group, JsonObject Hook)> EnumerateHooks(JsonNode? groups)
-    {
-        if (groups is not JsonArray array)
-        {
-            yield break;
-        }
-
-        foreach (JsonNode? g in array)
-        {
-            if (g is JsonObject group && group["hooks"] is JsonArray list)
-            {
-                foreach (JsonNode? h in list)
-                {
-                    if (h is JsonObject hook)
-                    {
-                        yield return (group, hook);
-                    }
-                }
-            }
-        }
-    }
+    private static IEnumerable<(JsonObject Group, JsonObject Hook)> EnumerateHooks(JsonNode? groups) =>
+        HookSettingsFile.EnumerateHooks(groups);
 
     private static bool IsOurs(JsonObject hook) =>
         hook["headers"] is JsonObject headers && headers.ContainsKey(TokenHeader);
 
-    private static void Append(JsonObject hooks, string eventName, JsonObject group)
-    {
-        if (hooks[eventName] is not JsonArray groups)
-        {
-            groups = new JsonArray();
-            hooks[eventName] = groups;
-        }
-
-        groups.Add(group);
-    }
+    private static void Append(JsonObject hooks, string eventName, JsonObject group) =>
+        HookSettingsFile.Append(hooks, eventName, group);
 
     private JsonObject BuildGroup(string? matcher, string path, string statusMessage)
     {
@@ -422,6 +263,5 @@ public sealed class ClaudeHookInstaller
 
     private string Url(string path) => $"http://127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}{path}";
 
-    private static string? ReadString(JsonObject obj, string name) =>
-        (obj[name] as JsonValue)?.TryGetValue(out string? s) == true ? s : null;
+    private static string? ReadString(JsonObject obj, string name) => HookSettingsFile.ReadString(obj, name);
 }
