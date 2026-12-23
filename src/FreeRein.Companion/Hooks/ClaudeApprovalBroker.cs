@@ -185,6 +185,16 @@ public sealed class ClaudeApprovalBroker : IDisposable
         return p.Outcome.TrySetResult(new Outcome(decision, peerDeviceId));
     }
 
+    /// <summary>True when the session is waiting on an approval in a hook.</summary>
+    public bool HasPending(string sessionId) => pending.Values.Any(p => p.SessionId == sessionId && !p.Outcome.Task.IsCompleted);
+
+    /// <summary>
+    /// Stop from a device (11C-7b): every approval the session waits on is denied and the turn ends. Returns how many
+    /// ended. The caller checks the device's rights.
+    /// </summary>
+    public int StopSession(string sessionId) =>
+        pending.Values.Count(p => p.SessionId == sessionId && p.Outcome.TrySetResult(new Outcome("stop", LocalPeer)));
+
     /// <summary>"Decide in VS Code instead": the hook returns no decision and VS Code asks. False when not waiting.</summary>
     public bool Release(string requestId) =>
         pending.TryGetValue(requestId, out PendingApproval? p) && p.Outcome.TrySetResult(new Outcome("release", LocalPeer));
@@ -271,6 +281,9 @@ public sealed class ClaudeApprovalBroker : IDisposable
                 case "deny":
                     await EndAsync(p, "denied", "Denied.", "deny", outcome.Peer, null).ConfigureAwait(false);
                     return BuildDecision(allow: false, DeniedMessage);
+                case "stop":
+                    await EndAsync(p, "cancelled", "Stopped from FreeRein.", "deny", outcome.Peer, "stopped by user").ConfigureAwait(false);
+                    return ClaudeStopOutput.PermissionRequest();
                 case "release":
                     await EndAsync(p, "cancelled", "Moved to VS Code.", null, outcome.Peer, "moved to VS Code").ConfigureAwait(false);
                     return null;

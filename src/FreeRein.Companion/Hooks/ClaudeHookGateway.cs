@@ -22,6 +22,7 @@ public sealed class ClaudeHookGateway
     private readonly ClaudeHookSecretStore secretStore;
     private readonly ClaudeQuestionBroker? questions;
     private readonly ClaudeApprovalBroker? approvals;
+    private readonly ClaudeSessionStopper? stopper;
     private readonly TimeProvider timeProvider;
     private readonly ConcurrentDictionary<string, ClaudeHookCall> lastCalls = new(StringComparer.Ordinal);
 
@@ -30,12 +31,14 @@ public sealed class ClaudeHookGateway
         ClaudeHookSecretStore secretStore,
         ClaudeQuestionBroker? questions = null,
         TimeProvider? timeProvider = null,
-        ClaudeApprovalBroker? approvals = null)
+        ClaudeApprovalBroker? approvals = null,
+        ClaudeSessionStopper? stopper = null)
     {
         ArgumentNullException.ThrowIfNull(secretStore);
         this.secretStore = secretStore;
         this.questions = questions;
         this.approvals = approvals;
+        this.stopper = stopper;
         this.timeProvider = timeProvider ?? TimeProvider.System;
     }
 
@@ -130,6 +133,12 @@ public sealed class ClaudeHookGateway
 
         // Questions go to the user's devices while they are away (11C-2). The hook request stays open until answered;
         // Claude Code dropping it cancels the cards.
+        // A Stop from a device (11C-7b) ends the turn at the session's next tool call, before anything else.
+        if (!codex && stopper is not null && expectedEvent == "PreToolUse" && stopper.TryConsume(sessionId) is { } stop)
+        {
+            return Results.Text(stop, "application/json; charset=utf-8");
+        }
+
         if (!codex && questions is not null && expectedEvent == "PreToolUse" && toolName == "AskUserQuestion")
         {
             string? decision = await questions.HandlePreToolUseAsync(root, context.RequestAborted).ConfigureAwait(false);

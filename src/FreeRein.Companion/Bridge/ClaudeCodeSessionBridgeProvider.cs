@@ -63,6 +63,12 @@ public sealed class ClaudeCodeSessionBridgeProvider : ISessionBridgeProvider, IA
     /// <inheritdoc />
     public string ProviderId => "claude-code";
 
+    /// <summary>
+    /// Whether a session FreeRein did not start can still be stopped, given whether it looks like it is running
+    /// (11C-7b: through the Claude Code hooks). Null: only FreeRein's own runs can be stopped.
+    /// </summary>
+    public Func<string, bool, bool>? ExternalStopAvailable { get; set; }
+
     /// <inheritdoc />
     public string DisplayName => "Claude Code";
 
@@ -501,7 +507,7 @@ public sealed class ClaudeCodeSessionBridgeProvider : ISessionBridgeProvider, IA
             RunState: runState,
             Source: persisted?.Source ?? "external",
             CanSendPrompt: true,
-            CanStop: hasActiveFreeRein,
+            CanStop: hasActiveFreeRein || ExternalStopAvailable?.Invoke(parsed.SessionId, runState == BridgedRunState.Running) == true,
             CreatedAtUtc: parsed.CreatedAtUtc,
             LastActivityUtc: effective,
             ItemCount: parsed.Items.Count,

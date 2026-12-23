@@ -163,6 +163,21 @@ public sealed class PeerStreamBridge : IDisposable
         return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", "claude-away", payload, cancellationToken);
     }
 
+    /// <summary>
+    /// Enqueues how a Stop of a Claude Code session in VS Code went (Phase 11C-7b): <c>requested</c> (at its next step),
+    /// <c>stopped</c>, or <c>expired</c> (no further step came).
+    /// </summary>
+    public ValueTask EnqueueClaudeStopStateAsync(
+        string peerDeviceId,
+        string sessionId,
+        string status,
+        string? message,
+        CancellationToken cancellationToken = default)
+    {
+        object payload = new { type = "claude_stop", sessionId, status, message };
+        return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", "claude-stop", payload, cancellationToken);
+    }
+
     /// <summary>Enqueues a protocol v1 <c>agent.lifecycle</c> state transition.</summary>
     public ValueTask EnqueueLifecycleAsync(
         string peerDeviceId,

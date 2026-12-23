@@ -333,6 +333,8 @@ When Claude Code runs in VS Code (or the CLI) and asks a question (`AskUserQuest
 - If these fail, keep the current separate `claude --print --resume` path for browser prompts.
 - **Spike done 2026-12-23** (see "11C-7 result"). Live view through a Stop hook is not viable. Stop works at the next tool call.
 
+**11C-7b — Stop from the browser** for a Claude Code session in VS Code, through the hooks (user decision 2026-12-23). **Done 2026-12-23** (see "11C-7b result").
+
 **11C-8 — Threat model.** New trust boundary "TB7: agent hooks" covering:
 - the local hook endpoint and its secret,
 - the fact that a hook is not a security gate (a timeout falls back to the local dialog),
@@ -530,6 +532,31 @@ What this means for FreeRein:
 - **Live view in VS Code:** dropped. The browser keeps showing the session from its transcript, and browser prompts run as a resumed headless turn (Phase 9 path).
 - **Stop from the browser:** possible. It needs a PreToolUse hook for every tool (today it matches only `AskUserQuestion`). The hook answers deny plus `continue: false` for a session the user stopped from a device. Every tool call then makes a short loopback request; if the Companion is down, Claude Code goes on as usual. Implementing it is a separate decision (proposed 11C-7b).
 
+### 11C-7b result (2026-12-23)
+
+No protocol change: the browser's existing Stop sends `agent.stop`, which the authorizer allows only with `mayStopAgents`, and the handler checks the workspace.
+
+| Piece | Where |
+|---|---|
+| Stop answers, as verified in the spike. `PreToolUse`: `continue: false` plus `permissionDecision: "deny"`. `PermissionRequest`: `continue: false` plus a deny. Both use one reason, shown in the panel and to Claude. | `Hooks/ClaudeSessionStopper.cs` (`ClaudeStopOutput`) |
+| `ClaudeSessionStopper`. If the session is waiting in a hook on a question or an approval, that wait ends at once with the stop answer. Otherwise a stop is armed for the session's next tool call, for 3 minutes, so a turn that ended without another tool call doesn't stop a later turn started at the PC. It is refused when the Claude Code hooks are not installed. The requesting device is told `requested`, then `stopped` or `expired`. | `Hooks/ClaudeSessionStopper.cs` |
+| The brokers have `HasPending(session)` and `StopSession(session)`. A stopped question card or approval card closes as cancelled ("Stopped from FreeRein."). The approval is audited as `deny` with the reason "stopped by user". | `Hooks/ClaudeQuestionBroker.cs`, `Hooks/ClaudeApprovalBroker.cs` |
+| The `PreToolUse` hook now runs for **every tool** (it used to match only `AskUserQuestion`). An armed stop is checked first; any other tool call gets "no decision" at once. An install from before this change shows **Needs update**, and "Update Claude Code connection" widens the entry. Status text: "FreeRein: checking for your answer or a Stop from your phone". | `Hooks/ClaudeHookInstaller.cs`, `Hooks/ClaudeHookGateway.cs` |
+| `agent.stop` for a bridged Claude Code session first tries FreeRein's own run, as before. If none is running, it stops through the hooks. A VS Code session now reports `canStop` while it runs or waits on the user, so the browser shows Stop. | `Adapters/AgentAdapterBridge.cs`, `Bridge/ClaudeCodeSessionBridgeProvider.cs`, `Program.cs` |
+| PC to device: `agent.response {type: "claude_stop", sessionId, status, message}`. The browser shows it in the status line (`describeClaudeStop`). | `Connectivity/PeerStreamBridge.cs`, `packages/connectivity/src/approvals.ts`, `src/sessionController.ts` |
+
+Verification:
+- .NET **467/467**. New tests cover:
+  - the stopper (refused without hooks; once-only; lapse; ends a waiting approval or question at once without arming);
+  - the installer (no matcher; the old layout is outdated and gets widened);
+  - end to end with a VS Code-style transcript: `canStop` true, `agent.stop` refused for an unauthorised device and handled for the phone, the next real `PreToolUse` call answered with the stop, and the call after it not stopped. Without hooks, `agent.stop` fails as before.
+- TS **146/146** (one flaky QR timing test passed on rerun). App typecheck and web build clean.
+
+Not checked:
+- Stop from the phone through the Relay against a live VS Code session. Part of the final phone test. The hook answer itself was verified live in the 11C-7 spike (Test 3).
+- The `PermissionRequest` stop answer (`continue: false` on that event) was not tried live. If Claude Code ignored it, the call would still be denied.
+- What VS Code shows on each tool call while the Companion is stopped now that `PreToolUse` runs for every tool. Check during the phone test (exit criterion 5).
+
 ## Progress log
 
 | Date | Section | Result |
@@ -548,3 +575,4 @@ What this means for FreeRein:
 | 2026-12-23 | 11C-5 | Browser Away switch (new `claude.away` kind), questions across sessions, several approvals closing on decisions elsewhere, waiting badges, read-only VS Code question card (see "11C-5 result"). .NET 448/448, TS 145/145, web build clean. Phone test open. |
 | 2026-12-23 | 11C-6 | Codex approvals through a `PermissionRequest` command hook and a PowerShell forwarder; dashboard Connect card with the Codex trust step; shared settings-file helper (see "11C-6 result"). .NET 459/459. Live: forwarder reached a throwaway Companion via cmd and a direct launch. Real Codex session open. |
 | 2026-12-23 | 11C-7 | Spike in VS Code: a Stop hook can keep a turn going, but Claude rightly treats the injected text as data, so live view through hooks is dropped. Stop works at the next tool call with PreToolUse deny plus `continue: false` (see "11C-7 result"). Temporary hooks removed. |
+| 2026-12-23 | 11C-7b | Stop from the browser for VS Code sessions: ends a hook wait at once, else denies the next tool call and ends the turn; PreToolUse hook widened to every tool (see "11C-7b result"). .NET 467/467, TS 146/146, web build clean. Phone test open. |

@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {PendingApprovalsStore, describeApprovalEnd} from '../src/approvals';
+import {PendingApprovalsStore, describeApprovalEnd, describeClaudeStop} from '../src/approvals';
 
 const a = (id: string, session = 's-1') => ({requestId: id, sessionId: session, tool: 'Bash', summary: `$ echo ${id}`});
 
@@ -41,5 +41,14 @@ describe('PendingApprovalsStore (11C-5)', () => {
     expect(describeApprovalEnd('expired')).toMatch(/not run/);
     expect(describeApprovalEnd('cancelled')).toBe('Moved to VS Code.');
     expect(describeApprovalEnd('denied', 'Denied on the PC.')).toBe('Denied on the PC.');
+  });
+});
+
+describe('describeClaudeStop', () => {
+  it('describes each stop state and prefers the PC message', () => {
+    expect(describeClaudeStop('requested')).toContain('next step');
+    expect(describeClaudeStop('stopped')).toBe('Claude Code stopped.');
+    expect(describeClaudeStop('expired')).toContain('nothing was stopped');
+    expect(describeClaudeStop('stopped', 'Stopped from PC')).toBe('Stopped from PC');
   });
 });

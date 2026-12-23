@@ -61,7 +61,7 @@ public sealed class ClaudeHookTests : IDisposable
         Assert.Equal(ClaudeHookState.Installed, result.Status.State);
         JsonObject root = ReadSettings();
         JsonObject pre = (JsonObject)root["hooks"]!["PreToolUse"]![0]!;
-        Assert.Equal("AskUserQuestion", (string?)pre["matcher"]);
+        Assert.Null(pre["matcher"]); // every tool: questions and Stop (11C-7b)
         JsonObject preHook = (JsonObject)pre["hooks"]![0]!;
         Assert.Equal("http", (string?)preHook["type"]);
         Assert.Equal("http://127.0.0.1:47322/hooks/claude/pre-tool-use", (string?)preHook["url"]);
@@ -70,6 +70,22 @@ public sealed class ClaudeHookTests : IDisposable
         JsonObject perm = (JsonObject)root["hooks"]!["PermissionRequest"]![0]!;
         Assert.Null(perm["matcher"]);
         Assert.Equal("http://127.0.0.1:47322/hooks/claude/permission-request", (string?)perm["hooks"]![0]!["url"]);
+    }
+
+    [Fact]
+    public void An_install_from_before_stop_support_shows_outdated_and_update_widens_the_question_hook()
+    {
+        var installer = new ClaudeHookInstaller(SettingsPath, 47322, new ClaudeHookSecretStore(Path.Combine(tempDir, "data")));
+        Assert.True(installer.Install().Ok);
+        JsonObject root = ReadSettings();
+        root["hooks"]!["PreToolUse"]![0]!["matcher"] = "AskUserQuestion"; // the 11C-1…11C-6 layout
+        WriteSettings(root.ToJsonString());
+
+        Assert.Equal(ClaudeHookState.Outdated, installer.GetStatus().State);
+        Assert.True(installer.Install().Ok);
+        JsonObject pre = (JsonObject)Assert.Single(ReadSettings()["hooks"]!["PreToolUse"]!.AsArray())!;
+        Assert.Null(pre["matcher"]);
+        Assert.Equal(ClaudeHookState.Installed, installer.GetStatus().State);
     }
 
     [Fact]

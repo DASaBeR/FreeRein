@@ -28,8 +28,9 @@ public sealed record ClaudeHookChangeResult(bool Ok, ClaudeHookStatus Status, st
 
 /// <summary>
 /// Adds and removes FreeRein's two Claude Code hooks in a settings file (Phase 11C-1, decision D11C-5: the user's
-/// <c>~/.claude/settings.json</c>): a <c>PreToolUse</c> hook for <c>AskUserQuestion</c> and a <c>PermissionRequest</c>
-/// hook for every tool. Both are <c>http</c> hooks to the Companion on loopback.
+/// <c>~/.claude/settings.json</c>): a <c>PreToolUse</c> hook and a <c>PermissionRequest</c> hook, both for every tool.
+/// <c>PreToolUse</c> carries <c>AskUserQuestion</c> (11C-2) and a Stop from a device (11C-7b); every other tool call
+/// gets "no decision" at once. Both are <c>http</c> hooks to the Companion on loopback.
 /// </summary>
 /// <remarks>
 /// <list type="bullet">
@@ -51,7 +52,7 @@ public sealed class ClaudeHookInstaller
     /// <summary>Path of the approval hook endpoint.</summary>
     public const string PermissionRequestPath = "/hooks/claude/permission-request";
 
-    private const string QuestionStatusMessage = "FreeRein: answer on your phone or in the FreeRein dashboard";
+    private const string QuestionStatusMessage = "FreeRein: checking for your answer or a Stop from your phone";
     private const string ApprovalStatusMessage = "FreeRein: decide on your phone or in the FreeRein dashboard";
 
     private readonly string settingsPath;
@@ -143,7 +144,8 @@ public sealed class ClaudeHookInstaller
             RemoveOurs(root!);
             JsonObject hooks = root!["hooks"] as JsonObject ?? new JsonObject();
             root["hooks"] = hooks;
-            Append(hooks, "PreToolUse", BuildGroup("AskUserQuestion", PreToolUsePath, QuestionStatusMessage));
+            // Every tool (11C-7b): questions come from AskUserQuestion, and a Stop from a device lands at the next tool call.
+            Append(hooks, "PreToolUse", BuildGroup(matcher: null, PreToolUsePath, QuestionStatusMessage));
             Append(hooks, "PermissionRequest", BuildGroup(matcher: null, PermissionRequestPath, ApprovalStatusMessage));
             return Write(root);
         }
@@ -205,7 +207,7 @@ public sealed class ClaudeHookInstaller
 
                 ours++;
                 string? matcher = ReadString(group, "matcher");
-                if (eventName == "PreToolUse" && matcher == "AskUserQuestion" && IsCurrent(hook, PreToolUsePath))
+                if (eventName == "PreToolUse" && string.IsNullOrEmpty(matcher) && IsCurrent(hook, PreToolUsePath))
                 {
                     questionOk = true;
                 }

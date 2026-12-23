@@ -26,6 +26,10 @@ public interface IClaudeQuestionNotifier
 
     /// <summary>Sends the Away switch state.</summary>
     ValueTask PushAwayStateAsync(string peerDeviceId, bool away, int waitMinutes, CancellationToken cancellationToken);
+
+    /// <summary>Sends how a Stop of a session went (<c>requested</c>, <c>stopped</c>, <c>expired</c>; 11C-7b).</summary>
+    ValueTask PushStopStateAsync(string peerDeviceId, string sessionId, string status, string? message, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
 }
 
 /// <summary><see cref="IClaudeQuestionNotifier"/> over the encrypted device channels.</summary>
@@ -50,6 +54,10 @@ public sealed class PeerStreamQuestionNotifier(PeerStreamBridge streamBridge) : 
     /// <inheritdoc />
     public ValueTask PushAwayStateAsync(string peerDeviceId, bool away, int waitMinutes, CancellationToken cancellationToken) =>
         streamBridge.EnqueueClaudeAwayStateAsync(peerDeviceId, away, waitMinutes, cancellationToken);
+
+    /// <inheritdoc />
+    public ValueTask PushStopStateAsync(string peerDeviceId, string sessionId, string status, string? message, CancellationToken cancellationToken) =>
+        streamBridge.EnqueueClaudeStopStateAsync(peerDeviceId, sessionId, status, message, cancellationToken);
 }
 
 /// <summary>
@@ -151,6 +159,16 @@ public sealed class ClaudeQuestionBroker : IDisposable
                 s.WaitsUntil,
                 s.Mapped.Questions.Select(q => tracker.Get(q.Question.QuestionId) ?? q.Question).ToList()))
             .ToList();
+
+    /// <summary>True when the session is waiting on a question in a hook.</summary>
+    public bool HasPending(string sessionId) => bySetId.Values.Any(s => s.SessionId == sessionId);
+
+    /// <summary>
+    /// Stop from a device (11C-7b): every question the session waits on ends, and the hook answers with a stop.
+    /// Returns how many question calls ended. The caller checks the device's rights.
+    /// </summary>
+    public int StopSession(string sessionId) =>
+        bySetId.Values.Count(s => s.SessionId == sessionId && s.Stopped.TrySetResult());
 
     /// <summary>
     /// "Answer in VS Code instead": stops waiting on <paramref name="setId"/>, so the hook returns no decision and
@@ -262,10 +280,16 @@ public sealed class ClaudeQuestionBroker : IDisposable
             }
 
             Task timeout = Task.Delay(wait, timeProvider, cancellationToken);
-            Task finished = await Task.WhenAny(set.Completion.Task, set.Released.Task, timeout).ConfigureAwait(false);
+            Task finished = await Task.WhenAny(set.Completion.Task, set.Released.Task, set.Stopped.Task, timeout).ConfigureAwait(false);
             if (finished == set.Completion.Task)
             {
                 return BuildAllow(set);
+            }
+
+            if (finished == set.Stopped.Task)
+            {
+                await EndAllAsync(set, "cancelled", "Stopped from FreeRein.").ConfigureAwait(false);
+                return ClaudeStopOutput.PreToolUse();
             }
 
             if (finished == set.Released.Task)
@@ -445,6 +469,8 @@ public sealed class ClaudeQuestionBroker : IDisposable
         public DateTimeOffset WaitsUntil { get; } = waitsUntil;
 
         public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Stopped { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public JsonElement ToolInput { get; } = toolInput;
 

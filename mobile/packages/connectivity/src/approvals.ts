@@ -53,6 +53,23 @@ export class PendingApprovalsStore {
 }
 
 /** Short text for an ended approval, shown as a status line. */
+/**
+ * Status line for a Stop of a Claude Code session running in VS Code (Phase 11C-7b): the PC reports `requested`
+ * (it stops at Claude's next step), `stopped`, or `expired` (no further step came, so nothing was stopped).
+ */
+export function describeClaudeStop(status: string, message?: string | null): string {
+  switch (status) {
+    case 'requested':
+      return message || 'Claude Code stops at its next step.';
+    case 'stopped':
+      return message || 'Claude Code stopped.';
+    case 'expired':
+      return message || 'Claude Code did not reach another step, so nothing was stopped.';
+    default:
+      return message || 'Stop sent.';
+  }
+}
+
 export function describeApprovalEnd(status: string, message?: string | null): string {
   switch (status) {
     case 'allowed':

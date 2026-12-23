@@ -133,9 +133,14 @@ public sealed class Program
                     ? opts.ClaudeProjectsDirectory!
                     : (isTesting ? Path.Combine(opts.DataDir, "_test-claude-projects") : new ClaudeCodeBridgeOptions().ProjectsDirectory),
             };
-            return new ClaudeCodeSessionBridgeProvider(
+            var claudeProvider = new ClaudeCodeSessionBridgeProvider(
                 sp.GetRequiredService<BridgedSessionMetadataStore>(),
                 claudeOpts);
+
+            // Sessions running in VS Code can be stopped through the hooks (11C-7b); resolved on use to avoid a cycle.
+            claudeProvider.ExternalStopAvailable = (sessionId, running) =>
+                sp.GetRequiredService<ClaudeSessionStopper>().CanStop(sessionId, running);
+            return claudeProvider;
         });
         builder.Services.AddSingleton(sp =>
         {
@@ -218,7 +223,8 @@ public sealed class Program
                 sp.GetRequiredService<SessionActivityStore>(),
                 sp.GetRequiredService<SessionBridgeCoordinator>(),
                 sp.GetRequiredService<ClaudeQuestionBroker>(),
-                sp.GetRequiredService<ClaudeApprovalBroker>());
+                sp.GetRequiredService<ClaudeApprovalBroker>(),
+                sp.GetRequiredService<ClaudeSessionStopper>());
             return router;
         });
 
@@ -326,10 +332,16 @@ public sealed class Program
             sp.GetRequiredService<ClaudeForwardingSwitch>(),
             sp.GetRequiredService<IAuditLog>(),
             desktopAlert: sp.GetRequiredService<IClaudeDesktopAlert>()));
+        builder.Services.AddSingleton(sp => new ClaudeSessionStopper(
+            sp.GetRequiredService<ClaudeQuestionBroker>(),
+            sp.GetRequiredService<ClaudeApprovalBroker>(),
+            () => sp.GetRequiredService<ClaudeHookInstaller>().GetStatus().State == ClaudeHookState.Installed,
+            sp.GetRequiredService<IClaudeQuestionNotifier>()));
         builder.Services.AddSingleton(sp => new ClaudeHookGateway(
             sp.GetRequiredService<ClaudeHookSecretStore>(),
             sp.GetRequiredService<ClaudeQuestionBroker>(),
-            approvals: sp.GetRequiredService<ClaudeApprovalBroker>()));
+            approvals: sp.GetRequiredService<ClaudeApprovalBroker>(),
+            stopper: sp.GetRequiredService<ClaudeSessionStopper>()));
         builder.Services.AddSingleton(sp =>
         {
             CompanionSessionHost host = sp.GetRequiredService<CompanionSessionHost>();

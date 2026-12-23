@@ -269,7 +269,8 @@ public static class AgentAdapterMessageWiring
         SessionActivityStore? activityStore = null,
         SessionBridgeCoordinator? sessionBridge = null,
         FreeRein.Companion.Hooks.ClaudeQuestionBroker? claudeQuestions = null,
-        FreeRein.Companion.Hooks.ClaudeApprovalBroker? claudeApprovals = null)
+        FreeRein.Companion.Hooks.ClaudeApprovalBroker? claudeApprovals = null,
+        FreeRein.Companion.Hooks.ClaudeSessionStopper? claudeStopper = null)
     {
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(registry);
@@ -509,7 +510,20 @@ public static class AgentAdapterMessageWiring
                         }
 
                         bool bridgeStopped = await sessionBridge.StopActiveRunAsync(sessionId, ct).ConfigureAwait(false);
-                        return bridgeStopped ? RouteOutcome.Handled : RouteOutcome.Failed;
+                        if (bridgeStopped)
+                        {
+                            return RouteOutcome.Handled;
+                        }
+
+                        // A Claude Code session running in VS Code (11C-7b): stopped through the hooks at its next step.
+                        if (claudeStopper is not null &&
+                            string.Equals(resolved.Value.Summary.ProviderId, "claude-code", StringComparison.Ordinal) &&
+                            await claudeStopper.RequestStopAsync(sessionId, peerDeviceId, ct).ConfigureAwait(false))
+                        {
+                            return RouteOutcome.Handled;
+                        }
+
+                        return RouteOutcome.Failed;
                     }
                 }
 

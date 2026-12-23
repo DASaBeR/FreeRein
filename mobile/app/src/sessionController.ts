@@ -25,6 +25,7 @@ import {
   createRuntimeWebSocketFactory,
   decodeBase64Url,
   describeApprovalEnd,
+  describeClaudeStop,
   describeConnectionStatus,
   diagnoseConnectionFailure,
   diagnosticMessage,
@@ -1362,6 +1363,12 @@ export class MobileSessionController {
                 typeof msg.body.message === 'string' ? msg.body.message : null,
               );
             }
+          } else if (rType === 'claude_stop' && typeof msg.body.sessionId === 'string') {
+            // Stop of a Claude Code session in VS Code (11C-7b): it lands at Claude's next step.
+            this.statusMessage = describeClaudeStop(
+              String(msg.body.status ?? ''),
+              typeof msg.body.message === 'string' ? msg.body.message : null,
+            );
           } else if (rType === 'claude_away' && typeof msg.body.away === 'boolean') {
             this.claudeAway = {
               away: msg.body.away,
