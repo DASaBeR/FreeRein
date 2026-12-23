@@ -339,6 +339,7 @@ When Claude Code runs in VS Code (or the CLI) and asks a question (`AskUserQuest
 - the local hook endpoint and its secret,
 - the fact that a hook is not a security gate (a timeout falls back to the local dialog),
 - who may answer questions and approvals, and the audit trail.
+- **Done 2026-12-23** (see "11C-8 result").
 
 ### Exit criteria
 
@@ -557,6 +558,30 @@ Not checked:
 - The `PermissionRequest` stop answer (`continue: false` on that event) was not tried live. If Claude Code ignored it, the call would still be denied.
 - What VS Code shows on each tool call while the Companion is stopped now that `PreToolUse` runs for every tool. Check during the phone test (exit criterion 5).
 
+### 11C-8 result (2026-12-23)
+
+`docs/security/connectivity-threat-model.md` now has:
+- new assets: A9 (hook secret) and A10 (the user's agent settings files);
+- a new adversary: T10 (a web page or another local program calling loopback);
+- **TB7: agent hooks** in the diagram, the trust notes and a full STRIDE table (§4.4);
+- residual risks 9 to 11;
+- a short summary (§12).
+
+The TB7 table covers:
+- fake hook calls and DNS rebinding (secret, loopback, Host and Origin guard);
+- where the secret lives, and the Codex forwarder reading it at run time;
+- "a hook is not a gate": fall back to the local window, deny on timeout, never auto-allow;
+- per-right, per-workspace device checks (questions, approvals, Away, Stop);
+- first decision wins, and the audit kinds `claude.approval` and `codex.approval` (metadata only);
+- why device text never reaches Claude through a Stop hook (11C-7);
+- safe edits of the settings files;
+- the forwarder and Codex trust;
+- Stop limits;
+- PC notification content;
+- Relay metadata.
+
+Every test named in the table exists in the repository (checked by script).
+
 ## Progress log
 
 | Date | Section | Result |
@@ -576,3 +601,4 @@ Not checked:
 | 2026-12-23 | 11C-6 | Codex approvals through a `PermissionRequest` command hook and a PowerShell forwarder; dashboard Connect card with the Codex trust step; shared settings-file helper (see "11C-6 result"). .NET 459/459. Live: forwarder reached a throwaway Companion via cmd and a direct launch. Real Codex session open. |
 | 2026-12-23 | 11C-7 | Spike in VS Code: a Stop hook can keep a turn going, but Claude rightly treats the injected text as data, so live view through hooks is dropped. Stop works at the next tool call with PreToolUse deny plus `continue: false` (see "11C-7 result"). Temporary hooks removed. |
 | 2026-12-23 | 11C-7b | Stop from the browser for VS Code sessions: ends a hook wait at once, else denies the next tool call and ends the turn; PreToolUse hook widened to every tool (see "11C-7b result"). .NET 467/467, TS 146/146, web build clean. Phone test open. |
+| 2026-12-23 | 11C-8 | Threat model: TB7 agent hooks with STRIDE table, assets A9/A10, adversary T10, residual risks 9–11, summary §12 (see "11C-8 result"). Phase 11C code complete; final phone test open. |
