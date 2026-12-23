@@ -284,21 +284,26 @@ public sealed class Program
             new Microsoft.Extensions.FileProviders.ManifestEmbeddedFileProvider(typeof(Program).Assembly, "wwwroot");
 
         WebApplication app = builder.Build();
-        app.UseDefaultFiles();
-        app.UseStaticFiles();
 
-        // Loopback-only guard for management APIs (never exposed on LAN or WAN).
+        // Guard for the dashboard and management APIs, ahead of everything else (static files included): loopback
+        // peers only, a loopback Host header (against DNS rebinding), and same-origin state-changing requests
+        // (against cross-site POSTs). Never exposed on LAN or WAN.
         app.Use(async (ctx, next) =>
         {
-            IPAddress? remote = ctx.Connection.RemoteIpAddress;
-            if (remote is not null && !IPAddress.IsLoopback(remote))
+            LocalApiRefusal refusal = LocalApiGuard.Evaluate(ctx);
+            if (refusal != LocalApiRefusal.None)
             {
-                ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                ctx.Response.StatusCode = refusal == LocalApiRefusal.ForeignHost
+                    ? StatusCodes.Status421MisdirectedRequest
+                    : StatusCodes.Status403Forbidden;
                 return;
             }
 
             await next().ConfigureAwait(false);
         });
+
+        app.UseDefaultFiles();
+        app.UseStaticFiles();
 
         app.MapGet("/api/diagnostics", async (
             DeviceIdentity id,

@@ -269,11 +269,12 @@ When Claude Code runs in VS Code (or the CLI) and asks a question (`AskUserQuest
 **11C-0 — Harden the local API (security, first).**
 - Host-header allowlist (`127.0.0.1:<port>`, `localhost:<port>`) on every request, against DNS rebinding.
 - Origin check on state-changing requests.
-- The hook endpoints need a per-install secret (created by the Companion, stored for the current user only) and refuse requests without it.
-- Tests: wrong Host, wrong Origin, missing or wrong token are refused; the dashboard still works.
+- Tests: wrong Host and wrong Origin are refused; the dashboard still works.
+- **Done 2026-12-23** (see "11C-0 result"). The hook secret moved to 11C-1, together with the endpoints it protects.
 
 **11C-1 — Companion hook endpoints and installer.**
 - `POST /hooks/claude/pre-tool-use` (`AskUserQuestion`) and `POST /hooks/claude/permission-request`.
+- The hook endpoints need a per-install secret (created by the Companion, stored for the current user only) and refuse requests without it or with a wrong one.
 - Each request is held open until the answer arrives, the user releases it, or the wait runs out.
 - The dashboard offers "Connect Claude Code" / "Disconnect": it writes or removes the hook entries (D11C-5: user settings) and backs up the settings file first.
 - When the Companion is not running, the hook fails at once and Claude Code shows its normal dialog.
@@ -338,6 +339,21 @@ On Chrome on Android (the user's phone) and on desktop, through a domain-mode Re
 
 .NET and TS tests cover the mapping, the endpoints (token, Host, Origin), the timeouts (`TimeProvider`) and re-delivery.
 
+### 11C-0 result (2026-12-23)
+
+- `LocalApiGuard` (`src/FreeRein.Companion/Connectivity/LocalApiGuard.cs`) runs first in the pipeline, ahead of static files:
+  - loopback peer only (as before);
+  - the Host must be `127.0.0.1`, `localhost` or `[::1]`, any port, otherwise **421** (DNS rebinding);
+  - POST, PUT, PATCH and DELETE with an Origin header must be exactly `http://<Host>`, otherwise **403**. `null`, other ports and `https` are refused.
+- Requests without an Origin are allowed: browsers always send one on cross-site POSTs, while curl, hooks and tests do not.
+- Also closed: body-less endpoints (revoke, relay forget, pairing cancel, self-test) could be triggered by a plain cross-site POST from any web page, with no CORS preflight.
+- Tests: `LocalApiGuardTests` (21). Both pipeline tests fail when the old loopback-only check is put back.
+- .NET **387/387**.
+- Live check on a throwaway Companion (port 47390, scratch data folder):
+  - allowed (200): dashboard by IP, dashboard by `localhost`, same-origin POST;
+  - refused: rebinding Host (421), `https://evil.example` POST (403), `http://localhost:3000` POST (403).
+- Not checked: the dashboard in a real browser after this change. Its fetches are same-origin, so they should pass.
+
 ## Progress log
 
 | Date | Section | Result |
@@ -348,3 +364,4 @@ On Chrome on Android (the user's phone) and on desktop, through a domain-mode Re
 | 2026-12-17 | 10B-2 | Phone side implemented (see "10B-2 result"). TS 131/131, app typecheck, audits clean. Open: on-device cellular test against a real Relay. |
 | 2026-12-19 | 11 | Browser client implemented (see "Phase 11 result"). .NET 361/361, TS 137/137, typecheck and web build clean. Threat model updated. Open: real-browser test on a domain Relay (Safari on iPhone), image build. |
 | 2026-12-23 | 11C | Planned (see "Phase 11C"). Hook spike passed in a live VS Code session (answers injected, no dialog shown). Decisions D11C-1…6 by the user. Found the local API Host/Origin gap (fix in 11C-0). |
+| 2026-12-23 | 11C-0 | Local API guard implemented (see "11C-0 result"): Host allowlist (421) and same-origin state changes (403). .NET 387/387; live probe on a throwaway Companion. |
