@@ -94,7 +94,7 @@
   }
 
   async function refreshAll() {
-    const [diagR, pairsR, polR, projR, bridgeSessR, bridgeProvR, sasR, auditR, relayR, hooksR, awayR, cqR] = await Promise.all([
+    const [diagR, pairsR, polR, projR, bridgeSessR, bridgeProvR, sasR, auditR, relayR, hooksR, awayR, cqR, caR] = await Promise.all([
       fetchJson('/api/diagnostics'),
       fetchJson('/api/pairs'),
       fetchJson('/api/policies'),
@@ -107,6 +107,7 @@
       fetchJson('/api/hooks/claude'),
       fetchJson('/api/hooks/claude/away'),
       fetchJson('/api/hooks/claude/questions'),
+      fetchJson('/api/hooks/claude/approvals'),
     ]);
 
     if (diagR.ok) state.diag = diagR.data;
@@ -121,6 +122,7 @@
     if (hooksR.ok) state.claudeHooks = hooksR.data;
     if (awayR.ok) state.claudeAway = awayR.data;
     if (cqR.ok) state.claudeQuestions = cqR.data || [];
+    if (caR.ok) state.claudeApprovals = caR.data || [];
 
     renderTopBar();
     renderOnboarding();
@@ -684,20 +686,21 @@
     const pill = document.getElementById('claudeQuestionsPill');
     if (!card || !list) return;
     const sets = state.claudeQuestions || [];
-    const signature = JSON.stringify(sets.map(s => [s.setId, s.questions.map(q => q.status)]));
+    const approvals = state.claudeApprovals || [];
+    const signature = JSON.stringify([sets.map(s => [s.setId, s.questions.map(q => q.status)]), approvals.map(a => a.requestId)]);
     if (!force && signature === state.cqSignature) return;
     state.cqSignature = signature;
 
-    if (sets.length === 0) {
+    if (sets.length === 0 && approvals.length === 0) {
       card.style.display = 'none';
       list.innerHTML = '';
       return;
     }
     card.style.display = '';
-    const open = sets.reduce((n, s) => n + s.questions.filter(q => q.status === 'pending').length, 0);
+    const open = sets.reduce((n, s) => n + s.questions.filter(q => q.status === 'pending').length, 0) + approvals.length;
     if (pill) pill.textContent = `${open} open`;
 
-    list.innerHTML = sets.map(set => {
+    list.innerHTML = approvals.map(renderClaudeApproval).join('') + sets.map(set => {
       const tabIdx = Math.min(state.cqTabs[set.setId] || 0, set.questions.length - 1);
       const tabs = set.questions.length > 1
         ? `<div class="question-tablist" role="tablist">${set.questions.map((q, i) => `
@@ -717,6 +720,40 @@
           </div>
         </div>`;
     }).join('');
+  }
+
+  function renderClaudeApproval(a) {
+    const until = new Date(a.waitsUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const id = jsArg(a.requestId);
+    return `
+      <div style="padding:12px 0;border-top:1px solid var(--border);">
+        <div class="muted" style="margin-bottom:8px;">Workspace <strong>${esc(a.projectId)}</strong> · waits until ${esc(until)}, then it is denied</div>
+        <p class="q-prompt">Claude wants to use <span class="mono">${esc(a.tool)}</span></p>
+        <pre class="mono" style="white-space:pre-wrap;max-height:240px;overflow:auto;background:var(--bg-main);border:1px solid var(--border);border-radius:var(--radius-md);padding:10px;">${esc(a.summary)}</pre>
+        <div class="btn-row" style="margin-top:10px;">
+          <button class="btn" onclick="decideClaudeApproval(${id}, 'allow')">Allow once</button>
+          <button class="btn btn-ghost" onclick="decideClaudeApproval(${id}, 'deny')">Deny</button>
+          <button class="btn btn-ghost btn-sm" onclick="releaseClaudeApproval(${id})">Decide in VS Code instead</button>
+        </div>
+      </div>`;
+  }
+
+  async function decideClaudeApproval(requestId, decision) {
+    const a = (state.claudeApprovals || []).find(x => x.requestId === requestId);
+    if (decision === 'allow' && !window.confirm(`Allow Claude to run ${a ? a.tool : 'this tool'} once?`)) return;
+    const res = await fetchJson(`/api/hooks/claude/approvals/${encodeURIComponent(requestId)}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision }),
+    });
+    showToast(res.ok ? (decision === 'allow' ? 'Allowed once' : 'Denied') : ((res.data && res.data.error) || 'Could not send the decision'));
+    await refreshAll();
+  }
+
+  async function releaseClaudeApproval(requestId) {
+    const res = await fetchJson(`/api/hooks/claude/approvals/${encodeURIComponent(requestId)}/release`, { method: 'POST' });
+    showToast(res.ok ? 'Moved to VS Code: decide it there' : ((res.data && res.data.error) || 'Could not move the approval'));
+    await refreshAll();
   }
 
   function renderClaudeQuestion(q) {
@@ -1297,6 +1334,8 @@
     setClaudeOtherText,
     submitClaudeAnswer,
     releaseClaudeQuestions,
+    decideClaudeApproval,
+    releaseClaudeApproval,
     resolveSas,
     editDevicePolicy,
     loadSelectedDevicePolicy,

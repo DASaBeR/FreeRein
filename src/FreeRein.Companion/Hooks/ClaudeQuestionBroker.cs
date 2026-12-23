@@ -17,6 +17,12 @@ public interface IClaudeQuestionNotifier
 
     /// <summary>Sends a state change (<c>answered</c>, <c>cancelled</c>, <c>expired</c>).</summary>
     ValueTask PushStateAsync(string peerDeviceId, string questionId, string sessionId, string status, string? message, CancellationToken cancellationToken);
+
+    /// <summary>Sends a tool approval card (<c>permission.request</c>).</summary>
+    ValueTask PushApprovalAsync(string peerDeviceId, string requestId, string sessionId, string tool, string summary, CancellationToken cancellationToken);
+
+    /// <summary>Sends the end of an approval (<c>allowed</c>, <c>denied</c>, <c>expired</c>, <c>cancelled</c>).</summary>
+    ValueTask PushApprovalStateAsync(string peerDeviceId, string requestId, string sessionId, string status, string? message, CancellationToken cancellationToken);
 }
 
 /// <summary><see cref="IClaudeQuestionNotifier"/> over the encrypted device channels.</summary>
@@ -29,6 +35,14 @@ public sealed class PeerStreamQuestionNotifier(PeerStreamBridge streamBridge) : 
     /// <inheritdoc />
     public ValueTask PushStateAsync(string peerDeviceId, string questionId, string sessionId, string status, string? message, CancellationToken cancellationToken) =>
         streamBridge.EnqueueQuestionStateAsync(peerDeviceId, questionId, sessionId, status, message, cancellationToken);
+
+    /// <inheritdoc />
+    public ValueTask PushApprovalAsync(string peerDeviceId, string requestId, string sessionId, string tool, string summary, CancellationToken cancellationToken) =>
+        streamBridge.EnqueuePermissionRequestAsync(peerDeviceId, sessionId, requestId, tool, summary, cancellationToken);
+
+    /// <inheritdoc />
+    public ValueTask PushApprovalStateAsync(string peerDeviceId, string requestId, string sessionId, string status, string? message, CancellationToken cancellationToken) =>
+        streamBridge.EnqueuePermissionStateAsync(peerDeviceId, requestId, sessionId, status, message, cancellationToken);
 }
 
 /// <summary>
@@ -56,9 +70,7 @@ public sealed class ClaudeQuestionBroker : IDisposable
         "The user has not answered yet; the question is still open. End your turn and ask it again when the user next writes.";
 
     private readonly QuestionRequestTracker tracker;
-    private readonly ProjectRegistry projects;
-    private readonly IPairStore pairs;
-    private readonly IPairPolicyStore policies;
+    private readonly ClaudeHookScope scope;
     private readonly IClaudeQuestionNotifier notifier;
     private readonly ClaudeForwardingSwitch forwarding;
     private readonly TimeSpan? maxWait;
@@ -91,9 +103,7 @@ public sealed class ClaudeQuestionBroker : IDisposable
         }
 
         this.tracker = tracker;
-        this.projects = projects;
-        this.pairs = pairs;
-        this.policies = policies;
+        scope = new ClaudeHookScope(projects, pairs, policies);
         this.notifier = notifier;
         this.forwarding = forwarding;
         this.maxWait = maxWait;
@@ -333,48 +343,10 @@ public sealed class ClaudeQuestionBroker : IDisposable
         }
     }
 
-    private async Task<RegisteredProject?> MatchProjectAsync(string cwd, CancellationToken ct)
-    {
-        StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        string normCwd = Normalize(cwd);
-        RegisteredProject? best = null;
-        foreach (RegisteredProject p in await projects.ListAsync(ct).ConfigureAwait(false))
-        {
-            string root = Normalize(p.WorkingDirectory);
-            if (root.Length == 0)
-            {
-                continue;
-            }
+    private Task<RegisteredProject?> MatchProjectAsync(string cwd, CancellationToken ct) => scope.MatchProjectAsync(cwd, ct);
 
-            bool inside = normCwd.Equals(root, cmp) || normCwd.StartsWith(root + "/", cmp);
-            if (inside && (best is null || root.Length > Normalize(best.WorkingDirectory).Length))
-            {
-                best = p;
-            }
-        }
-
-        return best;
-    }
-
-    private async Task<IReadOnlyList<string>> AuthorizedDevicesAsync(string projectId, CancellationToken ct)
-    {
-        var result = new List<string>();
-        foreach (PairedDeviceRecord device in await pairs.ListAsync(ct).ConfigureAwait(false))
-        {
-            if (device.IsRevoked)
-            {
-                continue;
-            }
-
-            PairPolicy? policy = await policies.GetPolicyAsync(device.DeviceId, ct).ConfigureAwait(false);
-            if (policy is { MayReadSessions: true, MaySendPrompts: true } && policy.AllowedProjects.Contains(projectId))
-            {
-                result.Add(device.DeviceId);
-            }
-        }
-
-        return result;
-    }
+    private Task<IReadOnlyList<string>> AuthorizedDevicesAsync(string projectId, CancellationToken ct) =>
+        scope.QuestionDevicesAsync(projectId, ct);
 
     private static string BuildAllow(PendingSet set)
     {
@@ -411,8 +383,6 @@ public sealed class ClaudeQuestionBroker : IDisposable
             ["permissionDecisionReason"] = reason,
         },
     }.ToJsonString();
-
-    private static string Normalize(string path) => path.Replace('\\', '/').TrimEnd('/');
 
     private static string? ReadString(JsonElement obj, string name) =>
         obj.TryGetProperty(name, out JsonElement el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;

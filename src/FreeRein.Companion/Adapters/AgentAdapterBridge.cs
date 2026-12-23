@@ -268,7 +268,8 @@ public static class AgentAdapterMessageWiring
         QuestionRequestTracker? questionTracker = null,
         SessionActivityStore? activityStore = null,
         SessionBridgeCoordinator? sessionBridge = null,
-        FreeRein.Companion.Hooks.ClaudeQuestionBroker? claudeQuestions = null)
+        FreeRein.Companion.Hooks.ClaudeQuestionBroker? claudeQuestions = null,
+        FreeRein.Companion.Hooks.ClaudeApprovalBroker? claudeApprovals = null)
     {
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(registry);
@@ -546,7 +547,7 @@ public static class AgentAdapterMessageWiring
                 TryParseQuestionAnswer(message.Body, sessionId, message.Corr, out QuestionAnswerPayload? hookAnswer) &&
                 claudeQuestions.Owns(hookAnswer.QuestionId))
             {
-                if (!await IsPeerAuthorizedForProjectAsync(policyStore, peerDeviceId, claudeQuestions.ProjectIdFor(hookAnswer.QuestionId), ct).ConfigureAwait(false))
+                if (!await IsPeerAllowedForClaudeHookAsync(policyStore, peerDeviceId, claudeQuestions.ProjectIdFor(hookAnswer.QuestionId), p => p is { MayReadSessions: true, MaySendPrompts: true }, ct).ConfigureAwait(false))
                 {
                     return RouteOutcome.NotAuthorized;
                 }
@@ -675,6 +676,25 @@ public static class AgentAdapterMessageWiring
             string requestId = message.Body.GetProperty("requestId").GetString()!;
             string decision = message.Body.GetProperty("decision").GetString()!;
             string scope = message.Body.GetProperty("scope").GetString()!;
+
+            // Approval waiting in a Claude Code hook (Phase 11C-4): checked against the approval's workspace, first
+            // decision counts. A late or second decision gets the final state back instead.
+            if (claudeApprovals is not null && requestId.StartsWith(FreeRein.Companion.Hooks.ClaudeApprovalBroker.RequestIdPrefix, StringComparison.Ordinal))
+            {
+                string? approvalProject = claudeApprovals.ProjectIdFor(requestId);
+                if (approvalProject is null)
+                {
+                    return RouteOutcome.Failed;
+                }
+
+                if (!await IsPeerAllowedForClaudeHookAsync(policyStore, peerDeviceId, approvalProject, p => p.MayApprovePermissions, ct).ConfigureAwait(false))
+                {
+                    return RouteOutcome.NotAuthorized;
+                }
+
+                // "always" is treated as "once" until updatedPermissions is supported.
+                return claudeApprovals.Decide(requestId, decision, peerDeviceId) ? RouteOutcome.Handled : RouteOutcome.Failed;
+            }
 
             // Never auto-approve: must match an active pending request for this authenticated peer.
             if (!permissionTracker.TryResolveDecision(requestId, peerDeviceId, decision))
@@ -909,6 +929,23 @@ public static class AgentAdapterMessageWiring
 
         payload = new QuestionAnswerPayload(qidEl.GetString()!, sessionId, submissionId, selectedIds, otherSelected, customText);
         return true;
+    }
+
+    // Claude Code hook cards (Phase 11C): fail closed without a policy store, and check the right as well as the workspace.
+    private static async ValueTask<bool> IsPeerAllowedForClaudeHookAsync(
+        IPairPolicyStore? policyStore,
+        string peerDeviceId,
+        string? projectId,
+        Func<PairPolicy, bool> right,
+        CancellationToken ct)
+    {
+        if (policyStore is null || string.IsNullOrWhiteSpace(projectId))
+        {
+            return false;
+        }
+
+        PairPolicy? policy = await policyStore.GetPolicyAsync(peerDeviceId, ct).ConfigureAwait(false);
+        return policy is not null && right(policy) && policy.AllowedProjects.Contains(projectId);
     }
 
     private static async ValueTask<bool> IsPeerAuthorizedForProjectAsync(

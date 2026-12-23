@@ -21,15 +21,21 @@ public sealed class ClaudeHookGateway
 
     private readonly ClaudeHookSecretStore secretStore;
     private readonly ClaudeQuestionBroker? questions;
+    private readonly ClaudeApprovalBroker? approvals;
     private readonly TimeProvider timeProvider;
     private readonly ConcurrentDictionary<string, ClaudeHookCall> lastCalls = new(StringComparer.Ordinal);
 
     /// <summary>Creates the gateway.</summary>
-    public ClaudeHookGateway(ClaudeHookSecretStore secretStore, ClaudeQuestionBroker? questions = null, TimeProvider? timeProvider = null)
+    public ClaudeHookGateway(
+        ClaudeHookSecretStore secretStore,
+        ClaudeQuestionBroker? questions = null,
+        TimeProvider? timeProvider = null,
+        ClaudeApprovalBroker? approvals = null)
     {
         ArgumentNullException.ThrowIfNull(secretStore);
         this.secretStore = secretStore;
         this.questions = questions;
+        this.approvals = approvals;
         this.timeProvider = timeProvider ?? TimeProvider.System;
     }
 
@@ -109,8 +115,17 @@ public sealed class ClaudeHookGateway
             }
         }
 
-        // AskUserQuestion also reaches PermissionRequest right after PreToolUse; it is a question, never a tool
-        // approval, so it is always passed through (11C-1 finding).
+        // Tool approvals go to the user's devices while they are away (11C-4). AskUserQuestion also reaches
+        // PermissionRequest right after PreToolUse; it is a question, never a tool approval, so it is always passed
+        // through (11C-1 finding; the approval broker refuses it too).
+        if (approvals is not null && expectedEvent == "PermissionRequest" && toolName != "AskUserQuestion")
+        {
+            string? decision = await approvals.HandlePermissionRequestAsync(root, context.RequestAborted).ConfigureAwait(false);
+            if (decision is not null)
+            {
+                return Results.Text(decision, "application/json");
+            }
+        }
 
         // No decision: Claude Code continues as if no hook were installed (asks in VS Code as usual).
         return Results.Json(new { });

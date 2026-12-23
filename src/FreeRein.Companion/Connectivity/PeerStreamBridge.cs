@@ -136,6 +136,22 @@ public sealed class PeerStreamBridge : IDisposable
         return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", $"qs-{questionId}", payload, cancellationToken);
     }
 
+    /// <summary>
+    /// Enqueues the end of a forwarded approval (<c>allowed</c>, <c>denied</c>, <c>expired</c>, <c>cancelled</c>) over
+    /// <c>agent.response</c>, so a device closes a card that was decided elsewhere (Phase 11C-4).
+    /// </summary>
+    public ValueTask EnqueuePermissionStateAsync(
+        string peerDeviceId,
+        string requestId,
+        string sessionId,
+        string status,
+        string? message = null,
+        CancellationToken cancellationToken = default)
+    {
+        object payload = new { type = "permission_state", requestId, sessionId, status, message };
+        return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", $"ps-{requestId}", payload, cancellationToken);
+    }
+
     /// <summary>Enqueues a protocol v1 <c>agent.lifecycle</c> state transition.</summary>
     public ValueTask EnqueueLifecycleAsync(
         string peerDeviceId,

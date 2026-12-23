@@ -311,6 +311,7 @@ When Claude Code runs in VS Code (or the CLI) and asks a question (`AskUserQuest
 - Allow once / Deny with a message. "Always allow" (`updatedPermissions`) comes later.
 - Rights come from the device's pair policy (`PairPolicyAuthorizer`). Allow asks for the browser's existing sensitive-action check (WebAuthn, falling back to a confirmation dialog).
 - Every decision is written to the audit log.
+- **Done 2026-12-23** (see "11C-4 result"), except the live check with a real tool approval.
 
 **11C-5 — Browser UI.**
 - A question set renders like VS Code: tabs by header, radio or checkbox, "(Recommended)" badge, Other text, one Submit.
@@ -320,6 +321,7 @@ When Claude Code runs in VS Code (or the CLI) and asks a question (`AskUserQuest
   - Needs a new device-to-PC message kind (for example `claude.away`, gated on `maySendPrompts`) in both schema copies and the protocol doc, plus a PC-to-device state message. Moved here from 11C-3.
   - The view-only card comes from the transcript's `AskUserQuestion` chat item (verified in 11C-3 to be there while the VS Code dialog is open).
 - Reuse `QuestionTabs.tsx`.
+- Close an approval card on `agent.response` `{type: "permission_state"}` (decided elsewhere, expired, moved to VS Code), and keep several approvals at once instead of one `pendingPermission` (added in 11C-4).
 
 **11C-6 — Codex approvals** through its `PermissionRequest` hook (allow/deny only).
 
@@ -432,6 +434,27 @@ Not checked:
 Moved:
 - The browser's own Away switch and the "Claude is waiting for you" badge go to 11C-5. The switch needs a new message kind in the protocol schema, which is best added with the browser code that sends it.
 
+### 11C-4 result (2026-12-23)
+
+| Piece | Where |
+|---|---|
+| Approval broker: a `PermissionRequest` call is forwarded only while Away is on, for a session in an approved workspace, to paired unrevoked devices whose policy has `mayApprovePermissions` for that workspace. `AskUserQuestion` is never forwarded as an approval. Each approval gets an id `cp-<random>` and goes out as the existing `permission.request` (tool and summary). The first explicit decision counts: Allow returns `decision.behavior: "allow"`, Deny returns `deny` with "The user denied this in FreeRein." No decision within the wait returns `deny` with "…it was not run. End your turn and ask again when the user next writes."; nothing is ever allowed without a decision. "Decide in VS Code instead", Away off or a dropped hook request return no decision, so VS Code asks. Every device gets the end state (`agent.response` `{type: "permission_state"}`). Waiting approvals are resent on reconnect. | `src/FreeRein.Companion/Hooks/ClaudeApprovalBroker.cs` |
+| Summary: Bash/PowerShell command and description, file and a short `-`/`+` diff for Edit, file and start of content for Write, edit count for MultiEdit, address for WebFetch, query for WebSearch, compact JSON otherwise; capped at 2,000 characters. | `ClaudeApprovalMapper` in the same file |
+| Audit: every outcome is written as `claude.approval` with project, session, tool, request id, decision, the deciding device (or `LOCAL_COMPANION`) and a reason for timeouts, releases and drops. Metadata only: never the command or file. Device messages are also audited by `AuthorizedMessageRouter` as before. | same |
+| Device decisions: `permission.decision` for a `cp-` id is checked against the approval's workspace and `mayApprovePermissions` (fail closed without a policy store; the same stricter check now also covers 11C-2 answers). Unknown or already-decided ids fail. `scope: "always"` is treated as once. | `Adapters/AgentAdapterBridge.cs` |
+| Gateway routes `PermissionRequest` (except `AskUserQuestion`) to the broker. Workspace and device checks are shared with the question broker. | `Hooks/ClaudeHookGateway.cs`, `Hooks/ClaudeHookScope.cs` |
+| Dashboard: approvals appear first in the "Claude Code is waiting for you" panel with the summary, **Allow once** (after a confirmation), **Deny** and **Decide in VS Code instead**. API: `GET /api/hooks/claude/approvals`, `POST /api/hooks/claude/approvals/{id}/decision` (`allow`/`deny`; 400 otherwise, 404 when not waiting), `POST /api/hooks/claude/approvals/{id}/release`. | `wwwroot/app.js`, `Program.cs` |
+
+The browser already shows `permission.request` as an Allow/Deny card and asks for its sensitive-action check (WebAuthn or a confirmation) before Allow; closing the card on `permission_state` and showing several at once are added to 11C-5.
+
+Verification:
+- `ClaudeApprovalTests` (10): summaries and cap, the forwarding conditions (Away, workspace, right, revoked, other workspace, `AskUserQuestion`), allow with first-decision-wins and audit, deny, timeout deny with no later allow, release / dropped / Away off, reconnect and dashboard list, device decision rights, dashboard API.
+- Removing the right check from the device decision path fails the rights test.
+- .NET **444/444**. `node --check` on `app.js`.
+
+Not checked:
+- **Live with a real tool approval.** The test needed a temporary local hook that approves a harmless `echo` by itself. Claude Code's auto mode blocked setting that up ("undermining oversight"), so the reply format (`decision.behavior`, `message`) is still taken from the documentation. Allow it when asked, or check it together with 11C-5 from the browser.
+
 ## Progress log
 
 | Date | Section | Result |
@@ -446,3 +469,4 @@ Moved:
 | 2026-12-23 | 11C-1 | Hook secret, installer, gateway and dashboard card (see "11C-1 result"). .NET 403/403. Live: VS Code session called both hooks; dialog unaffected. |
 | 2026-12-23 | 11C-2 | Questions mapped to FreeRein cards; answers from authorised devices go back to the waiting hook (see "11C-2 result"). .NET 423/423. |
 | 2026-12-23 | 11C-3 | Remembered Away switch and wait, re-delivery on reconnect, "Answer in VS Code instead", dashboard panel, Windows notification (see "11C-3 result"). .NET 434/434. Live: notification shown, transcript timing and deny reason confirmed; VS Code ignores the hook status text. |
+| 2026-12-23 | 11C-4 | Tool approvals to devices and the dashboard with first-decision-wins, deny on timeout and audit (see "11C-4 result"). .NET 444/444. Live approval check blocked by auto mode; still open. |

@@ -434,6 +434,12 @@ public sealed class ClaudeQuestionTests : IDisposable
             return ValueTask.CompletedTask;
         }
 
+        public ValueTask PushApprovalAsync(string peerDeviceId, string requestId, string sessionId, string tool, string summary, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask PushApprovalStateAsync(string peerDeviceId, string requestId, string sessionId, string status, string? message, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
         public async Task<IReadOnlyList<AgentQuestion>> WaitForQuestionsAsync(int count)
         {
             for (int i = 0; i < 200 && QuestionLog.Count < count; i++)

@@ -217,7 +217,8 @@ public sealed class Program
                 sp.GetRequiredService<QuestionRequestTracker>(),
                 sp.GetRequiredService<SessionActivityStore>(),
                 sp.GetRequiredService<SessionBridgeCoordinator>(),
-                sp.GetRequiredService<ClaudeQuestionBroker>());
+                sp.GetRequiredService<ClaudeQuestionBroker>(),
+                sp.GetRequiredService<ClaudeApprovalBroker>());
             return router;
         });
 
@@ -253,11 +254,13 @@ public sealed class Program
 
                     // Claude Code questions still waiting go to the device again (Phase 11C-3, decision D11C-3).
                     ClaudeQuestionBroker claudeQuestions = sp.GetRequiredService<ClaudeQuestionBroker>();
+                    ClaudeApprovalBroker claudeApprovals = sp.GetRequiredService<ClaudeApprovalBroker>();
                     _ = Task.Run(async () =>
                     {
                         try
                         {
                             await claudeQuestions.RedeliverAsync(channel.PeerDeviceId).ConfigureAwait(false);
+                            await claudeApprovals.RedeliverAsync(channel.PeerDeviceId).ConfigureAwait(false);
                         }
                         catch (Exception)
                         {
@@ -305,9 +308,18 @@ public sealed class Program
             sp.GetRequiredService<ClaudeForwardingSwitch>(),
             maxWait: null,
             desktopAlert: sp.GetRequiredService<IClaudeDesktopAlert>()));
+        builder.Services.AddSingleton(sp => new ClaudeApprovalBroker(
+            sp.GetRequiredService<ProjectRegistry>(),
+            sp.GetRequiredService<IPairStore>(),
+            sp.GetRequiredService<IPairPolicyStore>(),
+            sp.GetRequiredService<IClaudeQuestionNotifier>(),
+            sp.GetRequiredService<ClaudeForwardingSwitch>(),
+            sp.GetRequiredService<IAuditLog>(),
+            desktopAlert: sp.GetRequiredService<IClaudeDesktopAlert>()));
         builder.Services.AddSingleton(sp => new ClaudeHookGateway(
             sp.GetRequiredService<ClaudeHookSecretStore>(),
-            sp.GetRequiredService<ClaudeQuestionBroker>()));
+            sp.GetRequiredService<ClaudeQuestionBroker>(),
+            approvals: sp.GetRequiredService<ClaudeApprovalBroker>()));
         builder.Services.AddSingleton(sp =>
         {
             CompanionSessionHost host = sp.GetRequiredService<CompanionSessionHost>();
@@ -947,6 +959,22 @@ public sealed class Program
         app.MapGet("/api/hooks/claude/questions", (ClaudeQuestionBroker broker) => Results.Ok(broker.ListOpen()));
         app.MapPost("/api/hooks/claude/questions/{setId}/release", (string setId, ClaudeQuestionBroker broker) =>
             broker.Release(setId) ? Results.Ok(new { released = true }) : Results.NotFound(new { error = "This question is no longer waiting." }));
+
+        // Tool approvals waiting in a hook (11C-4). A decision here is the user's own at this PC; it is audited by the broker.
+        app.MapGet("/api/hooks/claude/approvals", (ClaudeApprovalBroker broker) => Results.Ok(broker.ListOpen()));
+        app.MapPost("/api/hooks/claude/approvals/{requestId}/decision", (string requestId, ApprovalDecisionRequest req, ClaudeApprovalBroker broker) =>
+        {
+            if (req.Decision is not ("allow" or "deny"))
+            {
+                return Results.BadRequest(new { error = "Decision must be allow or deny." });
+            }
+
+            return broker.Decide(requestId, req.Decision, ClaudeApprovalBroker.LocalPeer)
+                ? Results.Ok(new { decided = req.Decision })
+                : Results.NotFound(new { error = "This approval is no longer waiting." });
+        });
+        app.MapPost("/api/hooks/claude/approvals/{requestId}/release", (string requestId, ClaudeApprovalBroker broker) =>
+            broker.Release(requestId) ? Results.Ok(new { released = true }) : Results.NotFound(new { error = "This approval is no longer waiting." }));
         app.MapPost("/api/hooks/claude/uninstall", (ClaudeHookInstaller installer, ClaudeHookGateway gateway) =>
             ToHookChangeResult(installer.Uninstall(), gateway.LastCallPerEvent));
 
@@ -1036,6 +1064,9 @@ public sealed class Program
 
         return opts;
     }
+
+    /// <summary>Request payload for a dashboard decision on a waiting tool approval.</summary>
+    public sealed record ApprovalDecisionRequest(string? Decision);
 
     /// <summary>Request payload for the Away switch, the wait and the PC notification; omitted fields stay as they are.</summary>
     public sealed record ForwardingRequest(bool? Away, int? WaitMinutes, bool? PcNotifications);
