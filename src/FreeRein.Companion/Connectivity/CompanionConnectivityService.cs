@@ -46,6 +46,15 @@ public sealed class CompanionOptions
     /// <summary>Optional path override for the Claude Code projects directory (<c>~/.claude/projects</c>).</summary>
     public string? ClaudeProjectsDirectory { get; set; }
 
+    /// <summary>
+    /// Claude Code settings file that "Connect Claude Code" adds FreeRein's hooks to (Phase 11C, decision D11C-5).
+    /// Default: <c>~/.claude/settings.json</c>.
+    /// </summary>
+    public string? ClaudeSettingsPath { get; set; }
+
+    /// <summary>How long Claude Code's hooks wait for an answer from the user's devices, in seconds. Default 3600.</summary>
+    public int ClaudeHookTimeoutSeconds { get; set; } = 3600;
+
     /// <summary>Optional path override for the OpenAI Codex CLI binary.</summary>
     public string? CodexExecutable { get; set; }
 

@@ -280,6 +280,8 @@ When Claude Code runs in VS Code (or the CLI) and asks a question (`AskUserQuest
 - When the Companion is not running, the hook fails at once and Claude Code shows its normal dialog.
 - With Away OFF the endpoints answer at once with no decision, so VS Code asks as usual.
 
+- **Done 2026-12-23** (see "11C-1 result").
+
 **11C-2 — Map questions.**
 - One `AskUserQuestion` call (1–4 questions) becomes one **question set** (new set id) in `QuestionRequestTracker`. Each question becomes an `AgentQuestion`:
   - `header` → `TabLabel`
@@ -302,6 +304,7 @@ When Claude Code runs in VS Code (or the CLI) and asks a question (`AskUserQuest
   - With Away OFF, the `AskUserQuestion` `tool_use` is in the transcript while the VS Code dialog is open, so the view-only browser card appears in time.
 
 **11C-4 — Approvals (`PermissionRequest`).**
+- `AskUserQuestion` also goes through `PermissionRequest`, right after `PreToolUse` (seen live in 11C-1). The approval handler must recognise it and pass it through or hand it to the question flow; it must never show it as a tool approval.
 - Map `tool_name` / `tool_input` to the existing permission card (tool, command or file, short diff).
 - Allow once / Deny with a message. "Always allow" (`updatedPermissions`) comes later.
 - Rights come from the device's pair policy (`PairPolicyAuthorizer`). Allow asks for the browser's existing sensitive-action check (WebAuthn, falling back to a confirmation dialog).
@@ -354,6 +357,30 @@ On Chrome on Android (the user's phone) and on desktop, through a domain-mode Re
   - refused: rebinding Host (421), `https://evil.example` POST (403), `http://localhost:3000` POST (403).
 - Not checked: the dashboard in a real browser after this change. Its fetches are same-origin, so they should pass.
 
+### 11C-1 result (2026-12-23)
+
+| Piece | Where |
+|---|---|
+| Per-install hook secret: 32 random bytes, base64url, in `<DataDir>/hooks/claude-hook-secret`, compared in constant time. It also sits in the user's Claude Code settings in plain text, where Claude Code reads it; both files are readable only by the current Windows user. | `src/FreeRein.Companion/Hooks/ClaudeHookSecretStore.cs` |
+| Installer: adds or refreshes one `PreToolUse` (`AskUserQuestion`) and one `PermissionRequest` (all tools) `http` hook to `http://127.0.0.1:<UiPort>/hooks/claude/…`, with the secret in `X-FreeRein-Hook-Token`, `timeout` 3600 and a spinner status message. Entries are recognised by that header, so other hooks are never touched and a port or secret change replaces them. Strict JSON only (comments or trailing commas are refused, file unchanged). Timestamped backup and atomic replace on every change. Idempotent; uninstall also removes the containers it emptied. | `Hooks/ClaudeHookInstaller.cs` |
+| Gateway: `POST /hooks/claude/pre-tool-use` and `/hooks/claude/permission-request`. Requires the secret (401), a body of at most 1 MiB (413) and the matching `hook_event_name` (400). Answers `{}` (no decision) for now. Records only the event, tool name, session id and time of the last call per event, never the content. | `Hooks/ClaudeHookGateway.cs` |
+| Options `ClaudeSettingsPath` (default `~/.claude/settings.json`) and `ClaudeHookTimeoutSeconds` (3600). Dashboard API `GET /api/hooks/claude` and `POST /api/hooks/claude/install` and `/uninstall` (409 with the reason when the file is refused). | `Connectivity/CompanionConnectivityService.cs`, `Program.cs` |
+| Dashboard card "Claude Code questions & approvals" (Workspaces & Agents): state pill, settings path, last hook call, Connect / Update / Disconnect, backup path. | `wwwroot/index.html`, `wwwroot/app.js` |
+
+Verification:
+- `ClaudeHookTests` (16).
+- The secret test fails with the gateway's secret check removed.
+- .NET **403/403**.
+- **Live with Claude Code 2.1.316 in VS Code:** a throwaway Companion (port 47390) installed its hooks through its own API into the project's `.claude/settings.local.json`. One `AskUserQuestion` reached `PreToolUse` and then `PermissionRequest` (8 ms apart). Both got `{}`, and the VS Code dialog appeared at once (confirmed by the user). Uninstall through the API restored the file (plus a backup). Test files were removed afterwards.
+
+Findings:
+- Claude Code accepts the http hook shape, the header, `timeout: 3600` and an empty-object reply.
+- `AskUserQuestion` also triggers `PermissionRequest` (noted under 11C-4).
+
+Not checked:
+- The `PermissionRequest` hook for a real tool approval (auto mode rarely prompts). Left for 11C-4.
+- The dashboard card in a browser.
+
 ## Progress log
 
 | Date | Section | Result |
@@ -365,3 +392,4 @@ On Chrome on Android (the user's phone) and on desktop, through a domain-mode Re
 | 2026-12-19 | 11 | Browser client implemented (see "Phase 11 result"). .NET 361/361, TS 137/137, typecheck and web build clean. Threat model updated. Open: real-browser test on a domain Relay (Safari on iPhone), image build. |
 | 2026-12-23 | 11C | Planned (see "Phase 11C"). Hook spike passed in a live VS Code session (answers injected, no dialog shown). Decisions D11C-1…6 by the user. Found the local API Host/Origin gap (fix in 11C-0). |
 | 2026-12-23 | 11C-0 | Local API guard implemented (see "11C-0 result"): Host allowlist (421) and same-origin state changes (403). .NET 387/387; live probe on a throwaway Companion. |
+| 2026-12-23 | 11C-1 | Hook secret, installer, gateway and dashboard card (see "11C-1 result"). .NET 403/403. Live: VS Code session called both hooks; dialog unaffected. |

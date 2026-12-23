@@ -15,6 +15,8 @@
     onboardingDismissed: false,
     relay: null, // { state, relayUrl, pinned, connectedSince, activePhones, problem }
     relayBusy: false,
+    claudeHooks: null,
+    claudeHooksBusy: false,
   };
 
   function esc(str) {
@@ -92,7 +94,7 @@
   }
 
   async function refreshAll() {
-    const [diagR, pairsR, polR, projR, bridgeSessR, bridgeProvR, sasR, auditR, relayR] = await Promise.all([
+    const [diagR, pairsR, polR, projR, bridgeSessR, bridgeProvR, sasR, auditR, relayR, hooksR] = await Promise.all([
       fetchJson('/api/diagnostics'),
       fetchJson('/api/pairs'),
       fetchJson('/api/policies'),
@@ -102,6 +104,7 @@
       fetchJson('/api/pairing/sas'),
       fetchJson('/api/audit?limit=80'),
       fetchJson('/api/relay'),
+      fetchJson('/api/hooks/claude'),
     ]);
 
     if (diagR.ok) state.diag = diagR.data;
@@ -113,12 +116,14 @@
     if (sasR.ok) state.sasList = sasR.data || [];
     if (auditR.ok) state.audit = auditR.data || [];
     if (relayR.ok) state.relay = relayR.data;
+    if (hooksR.ok) state.claudeHooks = hooksR.data;
 
     renderTopBar();
     renderOnboarding();
     renderBridgedSessions();
     renderDevicesAndPolicy();
     renderRelay();
+    renderClaudeHooks();
     renderProjectsAndProviders();
     renderConnectivity();
     renderAudit();
@@ -533,6 +538,72 @@
   function setRelayFeedback(html) {
     const el = document.getElementById('relayFeedback');
     if (el) el.innerHTML = html;
+  }
+
+  const CLAUDE_HOOK_STATE_LABEL = {
+    installed: ['Connected', 'success'],
+    outdated: ['Needs update', 'warning'],
+    notInstalled: ['Not connected', ''],
+    unreadable: ['Settings file not readable', 'warning'],
+  };
+
+  function renderClaudeHooks() {
+    const h = state.claudeHooks;
+    const pill = document.getElementById('claudeHooksPill');
+    const details = document.getElementById('claudeHooksDetails');
+    if (!h || !pill || !details) return;
+
+    const [label, cls] = CLAUDE_HOOK_STATE_LABEL[h.state] || [h.state, ''];
+    pill.className = `pill ${cls}`;
+    pill.textContent = label;
+
+    const busy = state.claudeHooksBusy ? 'disabled' : '';
+    const last = h.lastCall
+      ? `<div class="muted">Last hook call: ${esc(h.lastCall.event)}${h.lastCall.toolName ? ` (${esc(h.lastCall.toolName)})` : ''} at ${esc(new Date(h.lastCall.atUtc).toLocaleTimeString())}</div>`
+      : '';
+    const error = h.error ? `<div class="q-feedback error" style="margin-top:10px;">${esc(h.error)}</div>` : '';
+    const buttons = h.state === 'installed'
+      ? `<button class="btn btn-ghost" onclick="uninstallClaudeHooks()" ${busy}>Disconnect Claude Code</button>`
+      : `<button class="btn" onclick="installClaudeHooks()" ${busy}>${h.state === 'outdated' ? 'Update Claude Code connection' : 'Connect Claude Code'}</button>`
+        + (h.state === 'outdated' ? ` <button class="btn btn-ghost" onclick="uninstallClaudeHooks()" ${busy}>Disconnect</button>` : '');
+    details.innerHTML = `
+      <div class="muted">Settings file: <span class="mono">${esc(h.settingsPath || '')}</span></div>
+      ${last}
+      ${error}
+      <div class="btn-row" style="margin-top:10px;">${buttons}</div>`;
+  }
+
+  async function changeClaudeHooks(action) {
+    if (state.claudeHooksBusy) return;
+    state.claudeHooksBusy = true;
+    renderClaudeHooks();
+    const feedback = document.getElementById('claudeHooksFeedback');
+    try {
+      const res = await fetchJson(`/api/hooks/claude/${action}`, { method: 'POST' });
+      const d = res.data || {};
+      if (d.status) state.claudeHooks = d.status;
+      if (!res.ok) {
+        if (feedback) feedback.innerHTML = `<div class="q-feedback error"><strong>${esc(d.error || 'Could not change the Claude Code settings.')}</strong></div>`;
+        return;
+      }
+      const backup = d.backupPath ? `<br />Backup of your previous settings: <span class="mono">${esc(d.backupPath)}</span>` : '';
+      if (feedback) {
+        feedback.innerHTML = action === 'install'
+          ? `<div class="q-feedback success">Claude Code is connected. New and running sessions pick this up automatically.${backup}</div>`
+          : `<div class="q-feedback success">Claude Code is disconnected. Questions and approvals stay in VS Code.${backup}</div>`;
+      }
+      showToast(action === 'install' ? 'Claude Code connected' : 'Claude Code disconnected');
+    } finally {
+      state.claudeHooksBusy = false;
+      renderClaudeHooks();
+    }
+  }
+
+  function installClaudeHooks() { return changeClaudeHooks('install'); }
+
+  async function uninstallClaudeHooks() {
+    if (!window.confirm('Disconnect Claude Code? Its questions and tool approvals will only be asked in VS Code again.')) return;
+    return changeClaudeHooks('uninstall');
   }
 
   async function connectRelay() {
@@ -1014,6 +1085,8 @@
     cancelPairing,
     connectRelay,
     forgetRelay,
+    installClaudeHooks,
+    uninstallClaudeHooks,
     resolveSas,
     editDevicePolicy,
     loadSelectedDevicePolicy,

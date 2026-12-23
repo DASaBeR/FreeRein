@@ -2,6 +2,7 @@ using System.Net;
 using FreeRein.Companion.Adapters;
 using FreeRein.Companion.Bridge;
 using FreeRein.Companion.Connectivity;
+using FreeRein.Companion.Hooks;
 using FreeRein.Companion.Models;
 using FreeRein.Companion.Storage;
 using FreeRein.Connectivity;
@@ -255,6 +256,19 @@ public sealed class Program
 
         // Self-hosted Relay link (remote access plan 10B): "Connect to server" in the dashboard saves it in relay.json.
         builder.Services.AddSingleton(sp => new RelayConfigStore(sp.GetRequiredService<CompanionOptions>().DataDir));
+
+        // Claude Code hooks (Phase 11C): per-install secret, settings-file installer and the loopback hook endpoints.
+        builder.Services.AddSingleton(sp => new ClaudeHookSecretStore(sp.GetRequiredService<CompanionOptions>().DataDir));
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            return new ClaudeHookInstaller(
+                string.IsNullOrWhiteSpace(opts.ClaudeSettingsPath) ? ClaudeHookInstaller.DefaultSettingsPath : opts.ClaudeSettingsPath,
+                opts.UiPort,
+                sp.GetRequiredService<ClaudeHookSecretStore>(),
+                opts.ClaudeHookTimeoutSeconds);
+        });
+        builder.Services.AddSingleton<ClaudeHookGateway>();
         builder.Services.AddSingleton(sp =>
         {
             CompanionSessionHost host = sp.GetRequiredService<CompanionSessionHost>();
@@ -856,6 +870,14 @@ public sealed class Program
             }
         });
 
+        ClaudeHookGateway.Map(app);
+        app.MapGet("/api/hooks/claude", (ClaudeHookInstaller installer, ClaudeHookGateway gateway) =>
+            Results.Ok(ToHookDto(installer.GetStatus(), gateway.LastCallPerEvent)));
+        app.MapPost("/api/hooks/claude/install", (ClaudeHookInstaller installer, ClaudeHookGateway gateway) =>
+            ToHookChangeResult(installer.Install(), gateway.LastCallPerEvent));
+        app.MapPost("/api/hooks/claude/uninstall", (ClaudeHookInstaller installer, ClaudeHookGateway gateway) =>
+            ToHookChangeResult(installer.Uninstall(), gateway.LastCallPerEvent));
+
         app.MapGet("/api/relay", (CompanionRelayHub relayHub) => Results.Ok(ToRelayDto(relayHub.Status)));
 
         app.MapPost("/api/relay/connect", async (RelayConnectRequest req, CompanionRelayHub relayHub, CancellationToken ct) =>
@@ -900,6 +922,26 @@ public sealed class Program
 
         await app.RunAsync().ConfigureAwait(false);
     }
+
+    private static object ToHookDto(ClaudeHookStatus status, IReadOnlyList<ClaudeHookCall> calls) => new
+    {
+        state = status.State switch
+        {
+            ClaudeHookState.Installed => "installed",
+            ClaudeHookState.Outdated => "outdated",
+            ClaudeHookState.Unreadable => "unreadable",
+            _ => "notInstalled",
+        },
+        settingsPath = status.SettingsPath,
+        error = status.Error,
+        lastCall = calls.Count == 0 ? null : new { calls[0].Event, calls[0].ToolName, calls[0].AtUtc },
+        recentCalls = calls.Select(c => new { c.Event, c.ToolName, c.AtUtc }),
+    };
+
+    private static IResult ToHookChangeResult(ClaudeHookChangeResult result, IReadOnlyList<ClaudeHookCall> calls) =>
+        result.Ok
+            ? Results.Ok(new { status = ToHookDto(result.Status, calls), backupPath = result.BackupPath })
+            : Results.Conflict(new { error = result.Error, status = ToHookDto(result.Status, calls) });
 
     private static CompanionOptions LoadOptions(IConfiguration configuration, IHostEnvironment env)
     {
