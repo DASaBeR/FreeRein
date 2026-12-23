@@ -20,14 +20,16 @@ public sealed class ClaudeHookGateway
     public const int MaxBodyBytes = 1024 * 1024;
 
     private readonly ClaudeHookSecretStore secretStore;
+    private readonly ClaudeQuestionBroker? questions;
     private readonly TimeProvider timeProvider;
     private readonly ConcurrentDictionary<string, ClaudeHookCall> lastCalls = new(StringComparer.Ordinal);
 
     /// <summary>Creates the gateway.</summary>
-    public ClaudeHookGateway(ClaudeHookSecretStore secretStore, TimeProvider? timeProvider = null)
+    public ClaudeHookGateway(ClaudeHookSecretStore secretStore, ClaudeQuestionBroker? questions = null, TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(secretStore);
         this.secretStore = secretStore;
+        this.questions = questions;
         this.timeProvider = timeProvider ?? TimeProvider.System;
     }
 
@@ -70,10 +72,11 @@ public sealed class ClaudeHookGateway
         string? eventName;
         string? toolName;
         string? sessionId;
+        JsonElement root;
         try
         {
             using JsonDocument doc = JsonDocument.Parse(body);
-            JsonElement root = doc.RootElement;
+            root = doc.RootElement.Clone();
             if (root.ValueKind != JsonValueKind.Object)
             {
                 return Results.BadRequest();
@@ -94,6 +97,20 @@ public sealed class ClaudeHookGateway
         }
 
         lastCalls[expectedEvent] = new ClaudeHookCall(expectedEvent, Truncate(toolName, 80), Truncate(sessionId, 64), timeProvider.GetUtcNow());
+
+        // Questions go to the user's devices while they are away (11C-2). The hook request stays open until answered;
+        // Claude Code dropping it cancels the cards.
+        if (questions is not null && expectedEvent == "PreToolUse" && toolName == "AskUserQuestion")
+        {
+            string? decision = await questions.HandlePreToolUseAsync(root, context.RequestAborted).ConfigureAwait(false);
+            if (decision is not null)
+            {
+                return Results.Text(decision, "application/json");
+            }
+        }
+
+        // AskUserQuestion also reaches PermissionRequest right after PreToolUse; it is a question, never a tool
+        // approval, so it is always passed through (11C-1 finding).
 
         // No decision: Claude Code continues as if no hook were installed (asks in VS Code as usual).
         return Results.Json(new { });

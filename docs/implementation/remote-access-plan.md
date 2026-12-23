@@ -290,6 +290,7 @@ When Claude Code runs in VS Code (or the CLI) and asks a question (`AskUserQuest
   - `AllowOther` = true
 - The hook returns only when every question in the set has an answer.
 - Answer mapping: label; labels joined with `", "`; or the Other text.
+- **Done 2026-12-23** (see "11C-2 result").
 - If the transcript shows the tool already resolved (answered in VS Code, or the turn interrupted with Esc), the browser card closes. A dropped hook connection also closes it.
 
 **11C-3 — Waiting behavior (D11C-3).**
@@ -381,6 +382,24 @@ Not checked:
 - The `PermissionRequest` hook for a real tool approval (auto mode rarely prompts). Left for 11C-4.
 - The dashboard card in a browser.
 
+### 11C-2 result (2026-12-23)
+
+| Piece | Where |
+|---|---|
+| Mapper: one `AskUserQuestion` input becomes a question set `cq-…` with one card per question (`<set>:q<i>`, options `o<n>`). Header becomes the tab label ("Question N" if there is none), `multiSelect` becomes `multiple`, "(Recommended)" sets `IsRecommended`, and Other is always offered. Input it cannot answer faithfully is refused, and then the dialog shows in VS Code as usual: 1–4 questions with unique text, 1–8 options with unique labels, length caps. Answers use Claude Code's format: the original labels, plus the Other text, joined with `", "`. | `src/FreeRein.Companion/Hooks/ClaudeQuestionMapper.cs` |
+| Broker: answers from the browser only while the **Away switch** is on (in memory for now; 11C-3 makes it persistent). It also needs the session's `cwd` to be inside an approved workspace and at least one paired device that is not revoked and whose policy allows reading sessions, sending prompts and that workspace. Otherwise it returns no decision and VS Code asks. Cards are pushed only to those devices. The hook waits until every card is answered, then returns `allow` with the original `questions` and an `answers` map. If the hook request drops, the cards are marked `cancelled`. If nobody answers within `ClaudeHookTimeoutSeconds − 30` s, the cards are marked `expired` and the hook returns `deny` with a reason that asks Claude to ask again later (the wait-and-re-ask behaviour is finished in 11C-3). | `Hooks/ClaudeQuestionBroker.cs` |
+| Tracker: `Answered` event (raised outside the lock) and `TryEnd(id, status)`. | `Models/AgentInteractionModels.cs` |
+| Device answers: an `agent.prompt` that carries a `questionAnswer` for a broker card is checked against the card's workspace policy (`NotAuthorized` otherwise) and session, goes to the tracker and is **never** sent on as a prompt. Answers from the local dashboard (`/api/questions/{id}/answer`) work the same way. | `Adapters/AgentAdapterBridge.cs`, `Program.cs` |
+| Gateway: `PreToolUse` for `AskUserQuestion` goes to the broker. `PermissionRequest` for `AskUserQuestion` is always passed through. Dashboard API `GET`/`POST /api/hooks/claude/away`. | `Hooks/ClaudeHookGateway.cs`, `Program.cs` |
+
+Verification:
+- `ClaudeQuestionTests` (20): mapping, refusals, answer format, Away off, outside a workspace, device filtering (other workspace, revoked, no prompt permission), allow output with partial answers still waiting, cancel, expiry deny, and the device answer path with a device from another workspace refused.
+- .NET **423/423**.
+
+Not checked:
+- Live end to end with a real browser. That needs the browser UI (11C-5) and a paired device. The reply format itself was proven by the hook spike.
+- The mutation run for the workspace check was cut off when Claude Code restarted. The source was restored and checked.
+
 ## Progress log
 
 | Date | Section | Result |
@@ -393,3 +412,4 @@ Not checked:
 | 2026-12-23 | 11C | Planned (see "Phase 11C"). Hook spike passed in a live VS Code session (answers injected, no dialog shown). Decisions D11C-1…6 by the user. Found the local API Host/Origin gap (fix in 11C-0). |
 | 2026-12-23 | 11C-0 | Local API guard implemented (see "11C-0 result"): Host allowlist (421) and same-origin state changes (403). .NET 387/387; live probe on a throwaway Companion. |
 | 2026-12-23 | 11C-1 | Hook secret, installer, gateway and dashboard card (see "11C-1 result"). .NET 403/403. Live: VS Code session called both hooks; dialog unaffected. |
+| 2026-12-23 | 11C-2 | Questions mapped to FreeRein cards; answers from authorised devices go back to the waiting hook (see "11C-2 result"). .NET 423/423. |

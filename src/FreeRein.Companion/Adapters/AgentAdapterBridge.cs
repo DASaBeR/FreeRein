@@ -267,7 +267,8 @@ public static class AgentAdapterMessageWiring
         IPairPolicyStore? policyStore = null,
         QuestionRequestTracker? questionTracker = null,
         SessionActivityStore? activityStore = null,
-        SessionBridgeCoordinator? sessionBridge = null)
+        SessionBridgeCoordinator? sessionBridge = null,
+        FreeRein.Companion.Hooks.ClaudeQuestionBroker? claudeQuestions = null)
     {
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(registry);
@@ -539,6 +540,39 @@ public static class AgentAdapterMessageWiring
         {
             string sessionId = message.Body.GetProperty("sessionId").GetString()!;
             string text = message.Body.GetProperty("text").GetString()!;
+
+            // Answer to a Claude Code question waiting in a hook (Phase 11C-2): goes to the broker, never to the agent as a prompt.
+            if (claudeQuestions is not null && questionTracker is not null &&
+                TryParseQuestionAnswer(message.Body, sessionId, message.Corr, out QuestionAnswerPayload? hookAnswer) &&
+                claudeQuestions.Owns(hookAnswer.QuestionId))
+            {
+                if (!await IsPeerAuthorizedForProjectAsync(policyStore, peerDeviceId, claudeQuestions.ProjectIdFor(hookAnswer.QuestionId), ct).ConfigureAwait(false))
+                {
+                    return RouteOutcome.NotAuthorized;
+                }
+
+                AgentQuestion? target = questionTracker.Get(hookAnswer.QuestionId);
+                if (target is null || !string.Equals(target.SessionId, sessionId, StringComparison.Ordinal))
+                {
+                    return RouteOutcome.Failed;
+                }
+
+                QuestionResolutionResult hookRes = questionTracker.TrySubmitAnswer(hookAnswer, peerDeviceId);
+                if (hookRes.Status != QuestionResolutionStatus.Accepted && streamBridge is not null)
+                {
+                    string statusName = hookRes.Status switch
+                    {
+                        QuestionResolutionStatus.Expired => "expired",
+                        QuestionResolutionStatus.DuplicateSubmission => "answered",
+                        QuestionResolutionStatus.AlreadyResolved => hookRes.Question?.Status ?? "answered",
+                        _ => "error",
+                    };
+                    await streamBridge.EnqueueQuestionStateAsync(peerDeviceId, hookAnswer.QuestionId, sessionId, statusName, hookRes.ErrorMessage, ct).ConfigureAwait(false);
+                }
+
+                // On success the broker closes the card on every device and completes the hook call.
+                return RouteOutcome.Handled;
+            }
             IAgentAdapter? adapter = registry.ResolveAdapterForSession(sessionId);
             if (adapter is null)
             {
@@ -836,6 +870,45 @@ public static class AgentAdapterMessageWiring
             default:
                 return RouteOutcome.Failed;
         }
+    }
+
+    private static bool TryParseQuestionAnswer(
+        JsonElement body,
+        string sessionId,
+        string? corr,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out QuestionAnswerPayload? payload)
+    {
+        payload = null;
+        if (!body.TryGetProperty("questionAnswer", out JsonElement qaEl) ||
+            qaEl.ValueKind != JsonValueKind.Object ||
+            !qaEl.TryGetProperty("questionId", out JsonElement qidEl) ||
+            qidEl.ValueKind != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(qidEl.GetString()))
+        {
+            return false;
+        }
+
+        string? submissionId = qaEl.TryGetProperty("submissionId", out JsonElement subEl) && subEl.ValueKind == JsonValueKind.String
+            ? subEl.GetString()
+            : corr;
+        bool otherSelected = qaEl.TryGetProperty("otherSelected", out JsonElement oEl) && oEl.ValueKind == JsonValueKind.True;
+        string? customText = qaEl.TryGetProperty("customText", out JsonElement cEl) && cEl.ValueKind == JsonValueKind.String
+            ? cEl.GetString()
+            : null;
+        List<string> selectedIds = [];
+        if (qaEl.TryGetProperty("selectedOptionIds", out JsonElement selEl) && selEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in selEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { } id)
+                {
+                    selectedIds.Add(id);
+                }
+            }
+        }
+
+        payload = new QuestionAnswerPayload(qidEl.GetString()!, sessionId, submissionId, selectedIds, otherSelected, customText);
+        return true;
     }
 
     private static async ValueTask<bool> IsPeerAuthorizedForProjectAsync(

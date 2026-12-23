@@ -216,7 +216,8 @@ public sealed class Program
                 sp.GetRequiredService<IPairPolicyStore>(),
                 sp.GetRequiredService<QuestionRequestTracker>(),
                 sp.GetRequiredService<SessionActivityStore>(),
-                sp.GetRequiredService<SessionBridgeCoordinator>());
+                sp.GetRequiredService<SessionBridgeCoordinator>(),
+                sp.GetRequiredService<ClaudeQuestionBroker>());
             return router;
         });
 
@@ -268,7 +269,25 @@ public sealed class Program
                 sp.GetRequiredService<ClaudeHookSecretStore>(),
                 opts.ClaudeHookTimeoutSeconds);
         });
-        builder.Services.AddSingleton<ClaudeHookGateway>();
+        builder.Services.AddSingleton<ClaudeForwardingSwitch>();
+        builder.Services.AddSingleton<IClaudeQuestionNotifier>(sp => new PeerStreamQuestionNotifier(sp.GetRequiredService<PeerStreamBridge>()));
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            // Answer Claude Code a little before its own hook timeout, so the "still open" reply arrives in time.
+            TimeSpan maxWait = TimeSpan.FromSeconds(Math.Max(10, opts.ClaudeHookTimeoutSeconds - 30));
+            return new ClaudeQuestionBroker(
+                sp.GetRequiredService<QuestionRequestTracker>(),
+                sp.GetRequiredService<ProjectRegistry>(),
+                sp.GetRequiredService<IPairStore>(),
+                sp.GetRequiredService<IPairPolicyStore>(),
+                sp.GetRequiredService<IClaudeQuestionNotifier>(),
+                sp.GetRequiredService<ClaudeForwardingSwitch>(),
+                maxWait);
+        });
+        builder.Services.AddSingleton(sp => new ClaudeHookGateway(
+            sp.GetRequiredService<ClaudeHookSecretStore>(),
+            sp.GetRequiredService<ClaudeQuestionBroker>()));
         builder.Services.AddSingleton(sp =>
         {
             CompanionSessionHost host = sp.GetRequiredService<CompanionSessionHost>();
@@ -655,6 +674,7 @@ public sealed class Program
             LocalQuestionAnswerRequest req,
             QuestionRequestTracker questionTracker,
             AgentAdapterRegistry reg,
+            ClaudeQuestionBroker claudeQuestions,
             CancellationToken ct) =>
         {
             AgentQuestion? existing = questionTracker.Get(questionId);
@@ -678,6 +698,12 @@ public sealed class Program
                     ? StatusCodes.Status409Conflict
                     : StatusCodes.Status400BadRequest;
                 return Results.Json(new { status = res.Status.ToString(), error = res.ErrorMessage, question = res.Question }, statusCode: code);
+            }
+
+            if (claudeQuestions.Owns(questionId) || existing.QuestionId.StartsWith(ClaudeQuestionMapper.SetIdPrefix, StringComparison.Ordinal))
+            {
+                // A Claude Code hook question: the broker hands the answer to the waiting hook call.
+                return Results.Ok(new { status = "answered", delivered = true, question = res.Question, formattedAnswer = res.FormattedAnswerText });
             }
 
             IAgentAdapter? adapter = reg.ResolveAdapterForSession(existing.SessionId);
@@ -875,6 +901,13 @@ public sealed class Program
             Results.Ok(ToHookDto(installer.GetStatus(), gateway.LastCallPerEvent)));
         app.MapPost("/api/hooks/claude/install", (ClaudeHookInstaller installer, ClaudeHookGateway gateway) =>
             ToHookChangeResult(installer.Install(), gateway.LastCallPerEvent));
+        // Temporary Away switch (11C-2); 11C-3 adds it to the browser and dashboard and remembers it.
+        app.MapGet("/api/hooks/claude/away", (ClaudeForwardingSwitch away) => Results.Ok(new { away = away.IsAway }));
+        app.MapPost("/api/hooks/claude/away", (AwayRequest req, ClaudeForwardingSwitch away) =>
+        {
+            away.Set(req.Away);
+            return Results.Ok(new { away = away.IsAway });
+        });
         app.MapPost("/api/hooks/claude/uninstall", (ClaudeHookInstaller installer, ClaudeHookGateway gateway) =>
             ToHookChangeResult(installer.Uninstall(), gateway.LastCallPerEvent));
 
@@ -955,6 +988,9 @@ public sealed class Program
 
         return opts;
     }
+
+    /// <summary>Request payload for the temporary Away switch.</summary>
+    public sealed record AwayRequest(bool Away);
 
     /// <summary>Request payload for updating a device's <see cref="PairPolicy"/>.</summary>
     public sealed record PairPolicyUpdateRequest(
