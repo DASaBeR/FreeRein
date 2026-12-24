@@ -16,6 +16,8 @@ interface ProjectSessionsScreenProps {
   sessions: readonly BridgedSessionSummary[];
   allSessions: readonly BridgedSessionSummary[];
   activeSessionId: string | null;
+  /** Sessions where Claude waits for an answer or approval (Phase 11C-5). */
+  waitingSessionIds?: readonly string[];
   onSelectProject: (projectId: string) => void;
   onOpenSession: (sessionId: string) => void;
   onStartNewSession: (providerId: string, projectId: string, opts?: {prompt?: string; title?: string}) => void;
@@ -31,6 +33,7 @@ export function ProjectSessionsScreen({
   sessions,
   allSessions,
   activeSessionId,
+  waitingSessionIds = [],
   onSelectProject,
   onOpenSession,
   onStartNewSession,
@@ -264,6 +267,7 @@ export function ProjectSessionsScreen({
               {filteredSessions.map(s => {
                 const isSelected = s.sessionId === activeSessionId;
                 const isRunning = s.runState === 'running';
+                const isWaiting = waitingSessionIds.includes(s.sessionId);
                 return (
                   <TouchableOpacity
                     key={s.sessionId}
@@ -274,6 +278,11 @@ export function ProjectSessionsScreen({
                       <Text style={styles.sessionTitle} numberOfLines={1}>
                         {s.title}
                       </Text>
+                      {isWaiting ? (
+                        <View style={styles.waitingPill} accessibilityLabel="Waiting for you">
+                          <Text style={styles.waitingPillText}>Waiting for you</Text>
+                        </View>
+                      ) : null}
                       <View style={[styles.statePill, isRunning ? styles.statePillLive : styles.statePillIdle]}>
                         <Text style={[styles.statePillText, isRunning ? styles.statePillTextLive : styles.statePillTextIdle]}>
                           {isRunning ? '● Live' : 'Idle'}
@@ -312,6 +321,14 @@ export function ProjectSessionsScreen({
 }
 
 const styles = StyleSheet.create({
+  waitingPill: {
+    backgroundColor: C.coralSoft,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    marginRight: 6,
+  },
+  waitingPillText: {fontSize: 11, fontWeight: '700', color: C.coralText},
   stack: {gap: 14},
   card: {
     backgroundColor: C.surfacePrimary,

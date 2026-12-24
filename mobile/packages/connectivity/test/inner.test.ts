@@ -38,7 +38,7 @@ describe('inner message codec', () => {
     const documented = [
       'hello', 'hello.ack', 'ping', 'pong', 'ack', 'credit', 'rekey', 'resume', 'agent.list', 'agent.list.result', 'agent.start',
       'agent.stop', 'agent.prompt', 'agent.response', 'agent.stream', 'agent.lifecycle', 'permission.request', 'permission.decision',
-      'session.status', 'session.read', 'project.list', 'pair.confirm', 'identity.rotate', 'error',
+      'session.status', 'session.read', 'project.list', 'claude.away', 'pair.confirm', 'identity.rotate', 'error',
     ];
     expect([...defaultSchema.kinds.keys()].sort()).toEqual([...documented].sort());
     for (const k of defaultSchema.kinds.keys()) expect(k).not.toMatch(/shell|exec|file|forward/i);

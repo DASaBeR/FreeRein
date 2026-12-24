@@ -12,6 +12,7 @@
   <ItemGroup>
     <EmbeddedResource Include="wwwroot\**\*" />
     <PackageReference Include="Microsoft.Extensions.FileProviders.Embedded" />
+    <InternalsVisibleTo Include="FreeRein.Companion.Tests" />
   </ItemGroup>
 
   <ItemGroup>

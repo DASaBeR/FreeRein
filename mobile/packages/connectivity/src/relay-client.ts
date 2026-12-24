@@ -211,7 +211,11 @@ export class RelayAuthClient {
   async close(reason?: ProtocolErrorCode): Promise<void> {
     this.closed = true;
     if (this.socket) {
-      this.socket.close(reason ? 1008 : 1000, reason ?? '');
+      try {
+        this.socket.close(reason ? 1008 : 1000, reason ?? '');
+      } catch {
+        // Closing must never replace the error that made us close (callers classify that error).
+      }
       this.socket = undefined;
     }
     if (this._state !== 'going_away') {
@@ -448,7 +452,7 @@ export function createRuntimeWebSocketFactory(
         settled = true;
         resolve({
           send: data => ws.send(data),
-          close: (code, reason) => ws.close(code, reason),
+          close: (code, reason) => ws.close(standardCloseCode(code), reason),
           onMessage: h => {
             msgHandler = h;
           },
@@ -461,6 +465,19 @@ export function createRuntimeWebSocketFactory(
         });
       };
     });
+}
+
+/**
+ * Browsers and Node accept only 1000 and 3000–4999 in `WebSocket.close()` and throw `InvalidAccessError` for anything
+ * else (React Native accepts any code). A throw there replaced the Relay's refusal of an unknown device, so the browser
+ * client never enrolled and reported the server as unreachable (2026-12-19 field test). Other codes become 1000; the
+ * reason (the protocol error code) is kept.
+ */
+export function standardCloseCode(code: number | undefined): number | undefined {
+  if (code === undefined || code === 1000 || (code >= 3000 && code <= 4999)) {
+    return code;
+  }
+  return 1000;
 }
 
 /** Wraps a direct Mode A/B `BinarySocket` as a `FrameTransport`. */

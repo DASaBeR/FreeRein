@@ -140,6 +140,7 @@ Both sides compute the prologue themselves. A mismatch (cross-mode replay) makes
 | `session.status` | P→M | Session list, states |
 | `session.read` | M→P | Fetch buffered output range |
 | `project.list` | M→P | Projects allowed by pair policy |
+| `claude.away` | M→P | `{away?}`. Turns forwarding of Claude Code questions and approvals to the user's devices on or off; without `away` it only asks for the state. Needs `maySendPrompts`. The PC answers on `agent.response` with `{type: "claude_away", away, waitMinutes}`, and sends that again on connect and whenever the state changes (Phase 11C-5). |
 | `pair.confirm` | both | Pairing completion (pairing session only) |
 | `identity.rotate` | both | Key rotation statement |
 | `error` | both | `{code, corr?, retryable}` |

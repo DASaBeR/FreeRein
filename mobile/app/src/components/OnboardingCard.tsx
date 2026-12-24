@@ -70,7 +70,7 @@ export function OnboardingCard({
         <TextInput
           style={styles.input}
           multiline
-          placeholder="Paste one-time freerein://pair?… link"
+          placeholder="Paste the one-time pairing link"
           placeholderTextColor={C.textSecondary}
           value={qrInput}
           onChangeText={onChangeQrInput}

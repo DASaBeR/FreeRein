@@ -136,6 +136,48 @@ public sealed class PeerStreamBridge : IDisposable
         return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", $"qs-{questionId}", payload, cancellationToken);
     }
 
+    /// <summary>
+    /// Enqueues the end of a forwarded approval (<c>allowed</c>, <c>denied</c>, <c>expired</c>, <c>cancelled</c>) over
+    /// <c>agent.response</c>, so a device closes a card that was decided elsewhere (Phase 11C-4).
+    /// </summary>
+    public ValueTask EnqueuePermissionStateAsync(
+        string peerDeviceId,
+        string requestId,
+        string sessionId,
+        string status,
+        string? message = null,
+        CancellationToken cancellationToken = default)
+    {
+        object payload = new { type = "permission_state", requestId, sessionId, status, message };
+        return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", $"ps-{requestId}", payload, cancellationToken);
+    }
+
+    /// <summary>Enqueues the Claude Code Away state over <c>agent.response</c> (Phase 11C-5).</summary>
+    public ValueTask EnqueueClaudeAwayStateAsync(
+        string peerDeviceId,
+        bool away,
+        int waitMinutes,
+        CancellationToken cancellationToken = default)
+    {
+        object payload = new { type = "claude_away", away, waitMinutes };
+        return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", "claude-away", payload, cancellationToken);
+    }
+
+    /// <summary>
+    /// Enqueues how a Stop of a Claude Code session in VS Code went (Phase 11C-7b): <c>requested</c> (at its next step),
+    /// <c>stopped</c>, or <c>expired</c> (no further step came).
+    /// </summary>
+    public ValueTask EnqueueClaudeStopStateAsync(
+        string peerDeviceId,
+        string sessionId,
+        string status,
+        string? message,
+        CancellationToken cancellationToken = default)
+    {
+        object payload = new { type = "claude_stop", sessionId, status, message };
+        return EnqueueInteractiveJsonAsync(peerDeviceId, "agent.response", "claude-stop", payload, cancellationToken);
+    }
+
     /// <summary>Enqueues a protocol v1 <c>agent.lifecycle</c> state transition.</summary>
     public ValueTask EnqueueLifecycleAsync(
         string peerDeviceId,

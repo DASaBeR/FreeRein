@@ -13,6 +13,12 @@
     audit: [],
     pairingSession: null, // { sessionId, qrUri, expiresAt, lastPoll, polling, pendingApprovals }
     onboardingDismissed: false,
+    relay: null, // { state, relayUrl, pinned, connectedSince, activePhones, problem }
+    relayBusy: false,
+    claudeHooks: null,
+    claudeHooksBusy: false,
+    codexHooks: null,
+    codexHooksBusy: false,
   };
 
   function esc(str) {
@@ -90,7 +96,7 @@
   }
 
   async function refreshAll() {
-    const [diagR, pairsR, polR, projR, bridgeSessR, bridgeProvR, sasR, auditR] = await Promise.all([
+    const [diagR, pairsR, polR, projR, bridgeSessR, bridgeProvR, sasR, auditR, relayR, hooksR, awayR, cqR, caR, codexR] = await Promise.all([
       fetchJson('/api/diagnostics'),
       fetchJson('/api/pairs'),
       fetchJson('/api/policies'),
@@ -99,6 +105,12 @@
       fetchJson('/api/bridge/providers'),
       fetchJson('/api/pairing/sas'),
       fetchJson('/api/audit?limit=80'),
+      fetchJson('/api/relay'),
+      fetchJson('/api/hooks/claude'),
+      fetchJson('/api/hooks/claude/away'),
+      fetchJson('/api/hooks/claude/questions'),
+      fetchJson('/api/hooks/claude/approvals'),
+      fetchJson('/api/hooks/codex'),
     ]);
 
     if (diagR.ok) state.diag = diagR.data;
@@ -109,11 +121,22 @@
     if (bridgeProvR.ok) state.bridgeProviders = bridgeProvR.data || [];
     if (sasR.ok) state.sasList = sasR.data || [];
     if (auditR.ok) state.audit = auditR.data || [];
+    if (relayR.ok) state.relay = relayR.data;
+    if (hooksR.ok) state.claudeHooks = hooksR.data;
+    if (awayR.ok) state.claudeAway = awayR.data;
+    if (cqR.ok) state.claudeQuestions = cqR.data || [];
+    if (caR.ok) state.claudeApprovals = caR.data || [];
+    if (codexR.ok) state.codexHooks = codexR.data;
 
     renderTopBar();
     renderOnboarding();
     renderBridgedSessions();
     renderDevicesAndPolicy();
+    renderRelay();
+    renderClaudeHooks();
+    renderCodexHooks();
+    renderClaudeAway();
+    renderClaudeQuestions();
     renderProjectsAndProviders();
     renderConnectivity();
     renderAudit();
@@ -419,6 +442,8 @@
       expiresAt: new Date(res.data.expiresAt).getTime(),
       lastPoll: 0,
       polling: false,
+      viaServer: !!res.data.viaServer,
+      opensInBrowser: !!res.data.opensInBrowser,
     };
     document.getElementById('startPairingBtn').textContent = 'New QR';
     document.getElementById('copyPairingBtn').style.display = 'inline-flex';
@@ -473,11 +498,459 @@
     const secs = String(remSec % 60).padStart(2, '0');
     box.innerHTML = `<div class="qr-stage">
       <div>${svg}</div>
-      <div><span class="pill jade">Expires in ${mins}:${secs}</span></div>
+      <div><span class="pill jade">Expires in ${mins}:${secs}</span>${state.pairingSession.viaServer
+        ? (state.pairingSession.opensInBrowser
+          ? ' <span class="pill info" title="Phones on another network can pair through your FreeRein server. An iPhone (or any phone) camera opens this code in the browser app.">Works from anywhere · iPhone too</span>'
+          : ' <span class="pill info" title="Phones on another network can pair through your FreeRein server">Works from anywhere</span>')
+        : ' <span class="pill" title="Connect to a FreeRein server to pair from other networks">Same network only</span>'}</div>
       <div class="muted" style="text-align:center;">${state.pairingSession.pendingApprovals
         ? 'A phone just scanned this code. Compare the 6-digit number below and approve it.'
         : 'Open FreeRein on your phone and scan this code. Hold the phone about 20–30 cm away and keep this page at 100% zoom or larger. One code = one phone; click <strong>New QR</strong> for the next phone.'}</div>
     </div>`;
+  }
+
+  // ---- Connect to Server (self-hosted Relay) ----
+  const RELAY_STATE_LABEL = {
+    NotConfigured: ['Not connected', ''],
+    Connecting: ['Connecting…', 'warning'],
+    Connected: ['Connected', 'success'],
+    Disconnected: ['Offline', 'error'],
+  };
+
+  function renderRelay() {
+    const r = state.relay;
+    const pill = document.getElementById('relayStatePill');
+    const form = document.getElementById('relayConnectForm');
+    const details = document.getElementById('relayDetails');
+    if (!r || !pill || !form || !details) return;
+
+    const [label, cls] = RELAY_STATE_LABEL[r.state] || [r.state, ''];
+    pill.className = `pill ${cls}`;
+    pill.textContent = label;
+
+    const configured = r.state !== 'NotConfigured';
+    form.style.display = configured ? 'none' : '';
+    if (!configured) {
+      details.innerHTML = '';
+      return;
+    }
+
+    const since = r.connectedSince ? new Date(r.connectedSince).toLocaleString() : null;
+    const problem = r.problem
+      ? `<div class="q-feedback error" style="margin-top:10px;"><strong>${esc(r.problem.message)}</strong>${r.problem.hint ? `<br />${esc(r.problem.hint)}` : ''}</div>`
+      : '';
+    details.innerHTML = `
+      <div class="muted">Server: <span class="mono">${esc(r.relayUrl || '')}</span>${r.pinned ? ' · <span title="This server uses a self-signed certificate; FreeRein trusts only its exact key">certificate pinned</span>' : ''}</div>
+      ${since && r.state === 'Connected' ? `<div class="muted">Connected since ${esc(since)} · ${Number(r.activePhones || 0)} phone(s) online via server</div>` : ''}
+      ${problem}
+      <div class="btn-row" style="margin-top:10px;">
+        <button class="btn btn-ghost" onclick="forgetRelay()" ${state.relayBusy ? 'disabled' : ''}>Disconnect from server</button>
+      </div>`;
+  }
+
+  function setRelayFeedback(html) {
+    const el = document.getElementById('relayFeedback');
+    if (el) el.innerHTML = html;
+  }
+
+  const CLAUDE_HOOK_STATE_LABEL = {
+    installed: ['Connected', 'success'],
+    outdated: ['Needs update', 'warning'],
+    notInstalled: ['Not connected', ''],
+    unreadable: ['Settings file not readable', 'warning'],
+  };
+
+  function renderClaudeHooks() {
+    const h = state.claudeHooks;
+    const pill = document.getElementById('claudeHooksPill');
+    const details = document.getElementById('claudeHooksDetails');
+    if (!h || !pill || !details) return;
+
+    const [label, cls] = CLAUDE_HOOK_STATE_LABEL[h.state] || [h.state, ''];
+    pill.className = `pill ${cls}`;
+    pill.textContent = label;
+
+    const busy = state.claudeHooksBusy ? 'disabled' : '';
+    const last = h.lastCall
+      ? `<div class="muted">Last hook call: ${esc(h.lastCall.event)}${h.lastCall.toolName ? ` (${esc(h.lastCall.toolName)})` : ''} at ${esc(new Date(h.lastCall.atUtc).toLocaleTimeString())}</div>`
+      : '';
+    const error = h.error ? `<div class="q-feedback error" style="margin-top:10px;">${esc(h.error)}</div>` : '';
+    const buttons = h.state === 'installed'
+      ? `<button class="btn btn-ghost" onclick="uninstallClaudeHooks()" ${busy}>Disconnect Claude Code</button>`
+      : `<button class="btn" onclick="installClaudeHooks()" ${busy}>${h.state === 'outdated' ? 'Update Claude Code connection' : 'Connect Claude Code'}</button>`
+        + (h.state === 'outdated' ? ` <button class="btn btn-ghost" onclick="uninstallClaudeHooks()" ${busy}>Disconnect</button>` : '');
+    details.innerHTML = `
+      <div class="muted">Settings file: <span class="mono">${esc(h.settingsPath || '')}</span></div>
+      ${last}
+      ${error}
+      <div class="btn-row" style="margin-top:10px;">${buttons}</div>`;
+  }
+
+  async function changeClaudeHooks(action) {
+    if (state.claudeHooksBusy) return;
+    state.claudeHooksBusy = true;
+    renderClaudeHooks();
+    const feedback = document.getElementById('claudeHooksFeedback');
+    try {
+      const res = await fetchJson(`/api/hooks/claude/${action}`, { method: 'POST' });
+      const d = res.data || {};
+      if (d.status) state.claudeHooks = d.status;
+      if (!res.ok) {
+        if (feedback) feedback.innerHTML = `<div class="q-feedback error"><strong>${esc(d.error || 'Could not change the Claude Code settings.')}</strong></div>`;
+        return;
+      }
+      const backup = d.backupPath ? `<br />Backup of your previous settings: <span class="mono">${esc(d.backupPath)}</span>` : '';
+      if (feedback) {
+        feedback.innerHTML = action === 'install'
+          ? `<div class="q-feedback success">Claude Code is connected. New and running sessions pick this up automatically.${backup}</div>`
+          : `<div class="q-feedback success">Claude Code is disconnected. Questions and approvals stay in VS Code.${backup}</div>`;
+      }
+      showToast(action === 'install' ? 'Claude Code connected' : 'Claude Code disconnected');
+    } finally {
+      state.claudeHooksBusy = false;
+      renderClaudeHooks();
+    }
+  }
+
+  function installClaudeHooks() { return changeClaudeHooks('install'); }
+
+  // ---- Codex approvals hook (Phase 11C-6) ----
+
+  function renderCodexHooks() {
+    const h = state.codexHooks;
+    const pill = document.getElementById('codexHooksPill');
+    const details = document.getElementById('codexHooksDetails');
+    if (!h || !pill || !details) return;
+
+    const [label, cls] = CLAUDE_HOOK_STATE_LABEL[h.state] || [h.state, ''];
+    pill.className = `pill ${cls}`;
+    pill.textContent = label;
+
+    const busy = state.codexHooksBusy ? 'disabled' : '';
+    const last = h.lastCall
+      ? `<div class="muted">Last Codex hook call: ${h.lastCall.toolName ? esc(h.lastCall.toolName) : esc(h.lastCall.event)} at ${esc(new Date(h.lastCall.atUtc).toLocaleTimeString())}</div>`
+      : (h.state === 'installed' ? '<div class="muted">No Codex hook call yet. If Codex asks for approval and nothing appears here, trust the hook in Codex first.</div>' : '');
+    const error = h.error ? `<div class="q-feedback error" style="margin-top:10px;">${esc(h.error)}</div>` : '';
+    const buttons = h.state === 'installed'
+      ? `<button class="btn btn-ghost" onclick="changeCodexHooks('uninstall')" ${busy}>Disconnect Codex</button>`
+      : `<button class="btn" onclick="changeCodexHooks('install')" ${busy}>${h.state === 'outdated' ? 'Update Codex connection' : 'Connect Codex'}</button>`
+        + (h.state === 'outdated' ? ` <button class="btn btn-ghost" onclick="changeCodexHooks('uninstall')" ${busy}>Disconnect</button>` : '');
+    details.innerHTML = `
+      <div class="muted">Hooks file: <span class="mono">${esc(h.hooksPath || '')}</span></div>
+      ${last}
+      ${error}
+      <div class="btn-row" style="margin-top:10px;">${buttons}</div>`;
+  }
+
+  async function changeCodexHooks(action) {
+    if (state.codexHooksBusy) return;
+    state.codexHooksBusy = true;
+    renderCodexHooks();
+    const feedback = document.getElementById('codexHooksFeedback');
+    try {
+      const res = await fetchJson(`/api/hooks/codex/${action}`, { method: 'POST' });
+      const d = res.data || {};
+      if (d.status) state.codexHooks = d.status;
+      if (!res.ok) {
+        if (feedback) feedback.innerHTML = `<div class="q-feedback error"><strong>${esc(d.error || 'Could not change the Codex hooks.')}</strong></div>`;
+        return;
+      }
+      const backup = d.backupPath ? `<br />Backup of your previous hooks file: <span class="mono">${esc(d.backupPath)}</span>` : '';
+      if (feedback) {
+        feedback.innerHTML = action === 'install'
+          ? `<div class="q-feedback success">Codex is connected. One more step in Codex: open <span class="mono">/hooks</span> (CLI) or Settings &gt; Hooks (app) and trust the FreeRein hook. Until then Codex skips it and asks as usual.${backup}</div>`
+          : `<div class="q-feedback success">Codex is disconnected. Approvals stay in Codex.${backup}</div>`;
+      }
+      showToast(action === 'install' ? 'Codex connected: trust the hook in Codex' : 'Codex disconnected');
+    } finally {
+      state.codexHooksBusy = false;
+      renderCodexHooks();
+    }
+  }
+
+  // ---- Away switch and "Claude is waiting" panel (Phase 11C-3) ----
+
+  // A value for an inline handler: a JSON string literal, entity-escaped for the attribute.
+  function jsArg(value) { return esc(JSON.stringify(String(value))); }
+
+  function renderClaudeAway() {
+    const a = state.claudeAway;
+    const el = document.getElementById('claudeAwayDetails');
+    if (!a || !el) return;
+    // Rebuild only on change, so a wait being typed is not wiped by the 3-second refresh.
+    const signature = JSON.stringify([a, !!state.claudeAwayBusy, state.claudeHooks && state.claudeHooks.state]);
+    if (signature === state.claudeAwaySignature) return;
+    state.claudeAwaySignature = signature;
+    const busy = state.claudeAwayBusy ? 'disabled' : '';
+    const outdated = state.claudeHooks && state.claudeHooks.state === 'outdated'
+      ? '<div class="q-feedback info">The wait changed: click "Update Claude Code connection" so Claude Code uses it.</div>'
+      : '';
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <strong>I'm away</strong>
+        <span class="pill ${a.away ? 'coral' : ''}">${a.away ? 'On: questions go to your phone and this dashboard' : 'Off: VS Code asks as usual'}</span>
+        <button class="btn ${a.away ? 'btn-ghost' : ''}" onclick="setClaudeAway({ away: ${a.away ? 'false' : 'true'} })" ${busy}>${a.away ? "I'm back" : "I'm away"}</button>
+      </div>
+      <div class="btn-row" style="margin-top:10px;align-items:center;flex-wrap:wrap;">
+        <label for="claudeWaitMinutes">Wait for an answer</label>
+        <input id="claudeWaitMinutes" type="number" min="${a.minWaitMinutes}" max="${a.maxWaitMinutes}" value="${a.waitMinutes}" style="width:80px;" ${busy} />
+        <span class="muted">minutes, then Claude is told the question is still open and asks again on your next message.</span>
+        <button class="btn btn-ghost btn-sm" onclick="saveClaudeWait()" ${busy}>Save</button>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;margin-top:10px;">
+        <input type="checkbox" ${a.pcNotifications ? 'checked' : ''} onchange="setClaudeAway({ pcNotifications: this.checked })" ${busy} />
+        Show a Windows notification on this PC when Claude asks while I'm away
+      </label>
+      ${outdated}`;
+  }
+
+  async function setClaudeAway(change) {
+    if (state.claudeAwayBusy) return;
+    state.claudeAwayBusy = true;
+    renderClaudeAway();
+    try {
+      const res = await fetchJson('/api/hooks/claude/away', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(change),
+      });
+      if (res.ok) state.claudeAway = res.data;
+      else showToast('Could not save the change');
+    } finally {
+      state.claudeAwayBusy = false;
+      await refreshAll();
+    }
+  }
+
+  function saveClaudeWait() {
+    const input = document.getElementById('claudeWaitMinutes');
+    const minutes = parseInt(input && input.value, 10);
+    if (!Number.isFinite(minutes)) return;
+    return setClaudeAway({ waitMinutes: minutes });
+  }
+
+  // Drafts survive the 3-second refresh; the panel is only rebuilt when the questions or a draft change.
+  state.cqDrafts = state.cqDrafts || {};
+  state.cqTabs = state.cqTabs || {};
+  state.cqFeedback = state.cqFeedback || {};
+
+  function cqDraft(questionId) {
+    if (!state.cqDrafts[questionId]) state.cqDrafts[questionId] = { selected: [], other: false, text: '' };
+    return state.cqDrafts[questionId];
+  }
+
+  function renderClaudeQuestions(force) {
+    const card = document.getElementById('claude-questions');
+    const list = document.getElementById('claudeQuestionsList');
+    const pill = document.getElementById('claudeQuestionsPill');
+    if (!card || !list) return;
+    const sets = state.claudeQuestions || [];
+    const approvals = state.claudeApprovals || [];
+    const signature = JSON.stringify([sets.map(s => [s.setId, s.questions.map(q => q.status)]), approvals.map(a => a.requestId)]);
+    if (!force && signature === state.cqSignature) return;
+    state.cqSignature = signature;
+
+    if (sets.length === 0 && approvals.length === 0) {
+      card.style.display = 'none';
+      list.innerHTML = '';
+      return;
+    }
+    card.style.display = '';
+    const open = sets.reduce((n, s) => n + s.questions.filter(q => q.status === 'pending').length, 0) + approvals.length;
+    if (pill) pill.textContent = `${open} open`;
+
+    list.innerHTML = approvals.map(renderClaudeApproval).join('') + sets.map(set => {
+      const tabIdx = Math.min(state.cqTabs[set.setId] || 0, set.questions.length - 1);
+      const tabs = set.questions.length > 1
+        ? `<div class="question-tablist" role="tablist">${set.questions.map((q, i) => `
+            <button class="q-tab" role="tab" aria-selected="${i === tabIdx}" onclick="selectClaudeTab(${jsArg(set.setId)}, ${i})">
+              <span class="q-dot ${esc(q.status)}"></span>${esc(q.tabLabel)}
+            </button>`).join('')}</div>`
+        : '';
+      const q = set.questions[tabIdx];
+      const until = new Date(set.waitsUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      return `
+        <div style="padding:12px 0;border-top:1px solid var(--border);">
+          <div class="muted" style="margin-bottom:8px;">Workspace <strong>${esc(set.projectId)}</strong> · waits until ${esc(until)}</div>
+          ${tabs}
+          ${renderClaudeQuestion(q)}
+          <div class="btn-row" style="margin-top:10px;">
+            <button class="btn btn-ghost btn-sm" onclick="releaseClaudeQuestions(${jsArg(set.setId)})">Answer in VS Code instead</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  function renderClaudeApproval(a) {
+    const until = new Date(a.waitsUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const id = jsArg(a.requestId);
+    return `
+      <div style="padding:12px 0;border-top:1px solid var(--border);">
+        <div class="muted" style="margin-bottom:8px;">Workspace <strong>${esc(a.projectId)}</strong> · waits until ${esc(until)}, then it is denied</div>
+        <p class="q-prompt">${a.agent === 'Codex' ? 'Codex' : 'Claude'} wants to use <span class="mono">${esc(a.tool)}</span></p>
+        <pre class="mono" style="white-space:pre-wrap;max-height:240px;overflow:auto;background:var(--bg-main);border:1px solid var(--border);border-radius:var(--radius-md);padding:10px;">${esc(a.summary)}</pre>
+        <div class="btn-row" style="margin-top:10px;">
+          <button class="btn" onclick="decideClaudeApproval(${id}, 'allow')">Allow once</button>
+          <button class="btn btn-ghost" onclick="decideClaudeApproval(${id}, 'deny')">Deny</button>
+          <button class="btn btn-ghost btn-sm" onclick="releaseClaudeApproval(${id})">Decide in VS Code instead</button>
+        </div>
+      </div>`;
+  }
+
+  async function decideClaudeApproval(requestId, decision) {
+    const a = (state.claudeApprovals || []).find(x => x.requestId === requestId);
+    const who = a && a.agent === 'Codex' ? 'Codex' : 'Claude';
+    if (decision === 'allow' && !window.confirm(`Allow ${who} to run ${a ? a.tool : 'this tool'} once?`)) return;
+    const res = await fetchJson(`/api/hooks/claude/approvals/${encodeURIComponent(requestId)}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision }),
+    });
+    showToast(res.ok ? (decision === 'allow' ? 'Allowed once' : 'Denied') : ((res.data && res.data.error) || 'Could not send the decision'));
+    await refreshAll();
+  }
+
+  async function releaseClaudeApproval(requestId) {
+    const res = await fetchJson(`/api/hooks/claude/approvals/${encodeURIComponent(requestId)}/release`, { method: 'POST' });
+    showToast(res.ok ? 'Moved to VS Code: decide it there' : ((res.data && res.data.error) || 'Could not move the approval'));
+    await refreshAll();
+  }
+
+  function renderClaudeQuestion(q) {
+    const qid = esc(q.questionId);
+    const qa = jsArg(q.questionId);
+    if (q.status !== 'pending') {
+      return `<p class="q-prompt">${esc(q.prompt)}</p><div class="q-feedback success">Answered${q.answeredSummary ? `: ${esc(q.answeredSummary)}` : ''}</div>`;
+    }
+    const d = cqDraft(q.questionId);
+    const multi = q.inputMode === 'multiple';
+    const type = multi ? 'checkbox' : 'radio';
+    const options = q.options.map(o => {
+      const sel = d.selected.includes(o.id);
+      return `
+        <label class="q-option ${o.isRecommended ? 'recommended' : ''} ${sel ? 'selected' : ''}">
+          <input type="${type}" name="cq-${qid}" ${sel ? 'checked' : ''} onchange="toggleClaudeOption(${qa}, ${jsArg(o.id)}, ${multi})" />
+          <div class="q-option-main">
+            <div class="q-option-head">${esc(o.label)}${o.isRecommended ? ' <span class="pill jade">Recommended</span>' : ''}</div>
+            ${o.description ? `<div class="q-option-desc">${esc(o.description)}</div>` : ''}
+          </div>
+        </label>`;
+    }).join('');
+    const other = q.allowOther ? `
+        <label class="q-option ${d.other ? 'selected' : ''}">
+          <input type="${type}" name="cq-${qid}" ${d.other ? 'checked' : ''} onchange="toggleClaudeOther(${qa}, ${multi})" />
+          <div class="q-option-main"><div class="q-option-head">${esc(q.otherLabel || 'Other')}</div>
+            ${d.other ? `<div class="q-other-box"><input type="text" style="width:100%;" placeholder="Type your answer" value="${esc(d.text)}" oninput="setClaudeOtherText(${qa}, this.value)" /></div>` : ''}
+          </div>
+        </label>` : '';
+    const fb = state.cqFeedback[q.questionId];
+    return `
+      <p class="q-prompt">${esc(q.prompt)}</p>
+      <div class="muted">${multi ? 'Choose one or more.' : 'Choose one.'}</div>
+      <div class="q-options">${options}${other}</div>
+      <button class="btn" onclick="submitClaudeAnswer(${qa})">Send answer</button>
+      ${fb ? `<div class="q-feedback ${fb.ok ? 'success' : 'error'}">${esc(fb.text)}</div>` : ''}`;
+  }
+
+  function selectClaudeTab(setId, idx) { state.cqTabs[setId] = idx; renderClaudeQuestions(true); }
+
+  function toggleClaudeOption(questionId, optionId, multi) {
+    const d = cqDraft(questionId);
+    if (multi) {
+      d.selected = d.selected.includes(optionId) ? d.selected.filter(x => x !== optionId) : [...d.selected, optionId];
+    } else {
+      d.selected = [optionId];
+      d.other = false;
+    }
+    renderClaudeQuestions(true);
+  }
+
+  function toggleClaudeOther(questionId, multi) {
+    const d = cqDraft(questionId);
+    d.other = multi ? !d.other : true;
+    if (!multi) d.selected = [];
+    renderClaudeQuestions(true);
+  }
+
+  function setClaudeOtherText(questionId, text) { cqDraft(questionId).text = text; }
+
+  async function submitClaudeAnswer(questionId) {
+    const d = cqDraft(questionId);
+    if (d.selected.length === 0 && !(d.other && d.text.trim())) {
+      state.cqFeedback[questionId] = { ok: false, text: 'Choose an option or type your answer.' };
+      renderClaudeQuestions(true);
+      return;
+    }
+    const res = await fetchJson(`/api/questions/${encodeURIComponent(questionId)}/answer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ selectedOptionIds: d.selected, otherSelected: d.other, customText: d.other ? d.text : null }),
+    });
+    state.cqFeedback[questionId] = res.ok
+      ? { ok: true, text: 'Sent to Claude.' }
+      : { ok: false, text: (res.data && res.data.error) || 'Could not send the answer.' };
+    if (res.ok) delete state.cqDrafts[questionId];
+    await refreshAll();
+    renderClaudeQuestions(true);
+  }
+
+  async function releaseClaudeQuestions(setId) {
+    const res = await fetchJson(`/api/hooks/claude/questions/${encodeURIComponent(setId)}/release`, { method: 'POST' });
+    showToast(res.ok ? 'Moved to VS Code: answer it there' : ((res.data && res.data.error) || 'Could not move the question'));
+    await refreshAll();
+  }
+
+  async function uninstallClaudeHooks() {
+    if (!window.confirm('Disconnect Claude Code? Its questions and tool approvals will only be asked in VS Code again.')) return;
+    return changeClaudeHooks('uninstall');
+  }
+
+  async function connectRelay() {
+    if (state.relayBusy) return;
+    const input = document.getElementById('relayLinkInput');
+    const link = (input && input.value || '').trim();
+    if (!link) {
+      setRelayFeedback('<div class="q-feedback error">Paste the <code>freerein+server://</code> link that the server install printed.</div>');
+      return;
+    }
+    state.relayBusy = true;
+    const btn = document.getElementById('relayConnectBtn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Connecting…'; }
+    setRelayFeedback('');
+    try {
+      const res = await fetchJson('/api/relay/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ link }),
+      });
+      if (!res.ok) {
+        const d = res.data || {};
+        setRelayFeedback(`<div class="q-feedback error"><strong>${esc(d.error || 'Could not connect to the server.')}</strong>${d.hint ? `<br />${esc(d.hint)}` : ''}</div>`);
+        return;
+      }
+      if (input) input.value = '';
+      state.relay = res.data;
+      setRelayFeedback('<div class="q-feedback success">Connected. New pairing QR codes now work from any network.</div>');
+      showToast('Connected to your FreeRein server');
+    } finally {
+      state.relayBusy = false;
+      if (btn) { btn.disabled = false; btn.textContent = 'Connect'; }
+      renderRelay();
+    }
+  }
+
+  async function forgetRelay() {
+    if (state.relayBusy) return;
+    if (!window.confirm('Disconnect from this server? Phones on other networks will stop reaching this PC until you connect again with a new server link. Phones on your local network keep working.')) return;
+    state.relayBusy = true;
+    try {
+      const res = await fetchJson('/api/relay/forget', { method: 'POST' });
+      if (res.ok) state.relay = res.data;
+      setRelayFeedback(res.ok ? '' : '<div class="q-feedback error">Could not disconnect. Please try again.</div>');
+    } finally {
+      state.relayBusy = false;
+      renderRelay();
+    }
   }
 
   async function copyPairingLink() {
@@ -909,6 +1382,21 @@
     startPairing,
     copyPairingLink,
     cancelPairing,
+    connectRelay,
+    forgetRelay,
+    installClaudeHooks,
+    uninstallClaudeHooks,
+    changeCodexHooks,
+    setClaudeAway,
+    saveClaudeWait,
+    selectClaudeTab,
+    toggleClaudeOption,
+    toggleClaudeOther,
+    setClaudeOtherText,
+    submitClaudeAnswer,
+    releaseClaudeQuestions,
+    decideClaudeApproval,
+    releaseClaudeApproval,
     resolveSas,
     editDevicePolicy,
     loadSelectedDevicePolicy,

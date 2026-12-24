@@ -12,6 +12,7 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="QRCoder" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="FreeRein.Relay.Tests" />

@@ -311,6 +311,9 @@ public sealed class AuthorizedMessageRouter : IMessageRouter
             case "session.read":
                 return policy.MayReadSessions ? null : "mayReadSessions is false";
 
+            case "claude.away":
+                return policy.MaySendPrompts ? null : "maySendPrompts is false";
+
             default:
                 return null;
         }

@@ -10,6 +10,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
+using FreeRein.Connectivity.Security;
+
 namespace FreeRein.Connectivity.Listener;
 
 /// <summary>Configuration for <see cref="KestrelWebSocketListener"/>.</summary>
@@ -157,6 +159,22 @@ public sealed class ListenerConnectionContext
         LocalAddress = localAddress;
         this.onHandshakeCompleted = onHandshakeCompleted;
     }
+
+    /// <summary>
+    /// Creates a context for a connection that did not come through the Kestrel listener, such as one peer's frames
+    /// demultiplexed from a Relay connection (remote access plan 10B). <paramref name="mode"/> selects the Noise prologue
+    /// and Relay addressing for this connection only.
+    /// </summary>
+    public ListenerConnectionContext(ITransportConnection connection, NoiseMode mode, Action? onHandshakeCompleted = null)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        Connection = connection;
+        Mode = mode;
+        this.onHandshakeCompleted = onHandshakeCompleted ?? (static () => { });
+    }
+
+    /// <summary>Noise mode for this connection, or <see langword="null"/> to use the session host's default.</summary>
+    public NoiseMode? Mode { get; }
 
     /// <summary>The transport connection, enforcing pre-handshake timeouts until <see cref="CompleteHandshake"/> is called.</summary>
     public ITransportConnection Connection { get; }

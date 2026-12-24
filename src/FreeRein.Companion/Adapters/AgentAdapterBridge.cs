@@ -267,7 +267,10 @@ public static class AgentAdapterMessageWiring
         IPairPolicyStore? policyStore = null,
         QuestionRequestTracker? questionTracker = null,
         SessionActivityStore? activityStore = null,
-        SessionBridgeCoordinator? sessionBridge = null)
+        SessionBridgeCoordinator? sessionBridge = null,
+        FreeRein.Companion.Hooks.ClaudeQuestionBroker? claudeQuestions = null,
+        FreeRein.Companion.Hooks.ClaudeApprovalBroker? claudeApprovals = null,
+        FreeRein.Companion.Hooks.ClaudeSessionStopper? claudeStopper = null)
     {
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(registry);
@@ -507,7 +510,20 @@ public static class AgentAdapterMessageWiring
                         }
 
                         bool bridgeStopped = await sessionBridge.StopActiveRunAsync(sessionId, ct).ConfigureAwait(false);
-                        return bridgeStopped ? RouteOutcome.Handled : RouteOutcome.Failed;
+                        if (bridgeStopped)
+                        {
+                            return RouteOutcome.Handled;
+                        }
+
+                        // A Claude Code session running in VS Code (11C-7b): stopped through the hooks at its next step.
+                        if (claudeStopper is not null &&
+                            string.Equals(resolved.Value.Summary.ProviderId, "claude-code", StringComparison.Ordinal) &&
+                            await claudeStopper.RequestStopAsync(sessionId, peerDeviceId, ct).ConfigureAwait(false))
+                        {
+                            return RouteOutcome.Handled;
+                        }
+
+                        return RouteOutcome.Failed;
                     }
                 }
 
@@ -539,6 +555,39 @@ public static class AgentAdapterMessageWiring
         {
             string sessionId = message.Body.GetProperty("sessionId").GetString()!;
             string text = message.Body.GetProperty("text").GetString()!;
+
+            // Answer to a Claude Code question waiting in a hook (Phase 11C-2): goes to the broker, never to the agent as a prompt.
+            if (claudeQuestions is not null && questionTracker is not null &&
+                TryParseQuestionAnswer(message.Body, sessionId, message.Corr, out QuestionAnswerPayload? hookAnswer) &&
+                claudeQuestions.Owns(hookAnswer.QuestionId))
+            {
+                if (!await IsPeerAllowedForClaudeHookAsync(policyStore, peerDeviceId, claudeQuestions.ProjectIdFor(hookAnswer.QuestionId), p => p is { MayReadSessions: true, MaySendPrompts: true }, ct).ConfigureAwait(false))
+                {
+                    return RouteOutcome.NotAuthorized;
+                }
+
+                AgentQuestion? target = questionTracker.Get(hookAnswer.QuestionId);
+                if (target is null || !string.Equals(target.SessionId, sessionId, StringComparison.Ordinal))
+                {
+                    return RouteOutcome.Failed;
+                }
+
+                QuestionResolutionResult hookRes = questionTracker.TrySubmitAnswer(hookAnswer, peerDeviceId);
+                if (hookRes.Status != QuestionResolutionStatus.Accepted && streamBridge is not null)
+                {
+                    string statusName = hookRes.Status switch
+                    {
+                        QuestionResolutionStatus.Expired => "expired",
+                        QuestionResolutionStatus.DuplicateSubmission => "answered",
+                        QuestionResolutionStatus.AlreadyResolved => hookRes.Question?.Status ?? "answered",
+                        _ => "error",
+                    };
+                    await streamBridge.EnqueueQuestionStateAsync(peerDeviceId, hookAnswer.QuestionId, sessionId, statusName, hookRes.ErrorMessage, ct).ConfigureAwait(false);
+                }
+
+                // On success the broker closes the card on every device and completes the hook call.
+                return RouteOutcome.Handled;
+            }
             IAgentAdapter? adapter = registry.ResolveAdapterForSession(sessionId);
             if (adapter is null)
             {
@@ -636,11 +685,53 @@ public static class AgentAdapterMessageWiring
             return sent ? RouteOutcome.Handled : RouteOutcome.Failed;
         });
 
+        // Away switch from a device (Phase 11C-5): needs maySendPrompts; the reply (and a broadcast on change) carry the state.
+        if (claudeQuestions is not null)
+        {
+            router.Register("claude.away", async (peerDeviceId, message, ct) =>
+            {
+                PairPolicy? policy = policyStore is null ? null : await policyStore.GetPolicyAsync(peerDeviceId, ct).ConfigureAwait(false);
+                if (policy is not { MaySendPrompts: true })
+                {
+                    return RouteOutcome.NotAuthorized;
+                }
+
+                if (message.Body.ValueKind == JsonValueKind.Object &&
+                    message.Body.TryGetProperty("away", out JsonElement awayEl) &&
+                    awayEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                {
+                    claudeQuestions.Forwarding.Set(awayEl.GetBoolean());
+                }
+
+                await claudeQuestions.SendAwayStateAsync(peerDeviceId, ct).ConfigureAwait(false);
+                return RouteOutcome.Handled;
+            });
+        }
+
         router.Register("permission.decision", async (peerDeviceId, message, ct) =>
         {
             string requestId = message.Body.GetProperty("requestId").GetString()!;
             string decision = message.Body.GetProperty("decision").GetString()!;
             string scope = message.Body.GetProperty("scope").GetString()!;
+
+            // Approval waiting in a Claude Code hook (Phase 11C-4): checked against the approval's workspace, first
+            // decision counts. A late or second decision gets the final state back instead.
+            if (claudeApprovals is not null && requestId.StartsWith(FreeRein.Companion.Hooks.ClaudeApprovalBroker.RequestIdPrefix, StringComparison.Ordinal))
+            {
+                string? approvalProject = claudeApprovals.ProjectIdFor(requestId);
+                if (approvalProject is null)
+                {
+                    return RouteOutcome.Failed;
+                }
+
+                if (!await IsPeerAllowedForClaudeHookAsync(policyStore, peerDeviceId, approvalProject, p => p.MayApprovePermissions, ct).ConfigureAwait(false))
+                {
+                    return RouteOutcome.NotAuthorized;
+                }
+
+                // "always" is treated as "once" until updatedPermissions is supported.
+                return claudeApprovals.Decide(requestId, decision, peerDeviceId) ? RouteOutcome.Handled : RouteOutcome.Failed;
+            }
 
             // Never auto-approve: must match an active pending request for this authenticated peer.
             if (!permissionTracker.TryResolveDecision(requestId, peerDeviceId, decision))
@@ -836,6 +927,62 @@ public static class AgentAdapterMessageWiring
             default:
                 return RouteOutcome.Failed;
         }
+    }
+
+    private static bool TryParseQuestionAnswer(
+        JsonElement body,
+        string sessionId,
+        string? corr,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out QuestionAnswerPayload? payload)
+    {
+        payload = null;
+        if (!body.TryGetProperty("questionAnswer", out JsonElement qaEl) ||
+            qaEl.ValueKind != JsonValueKind.Object ||
+            !qaEl.TryGetProperty("questionId", out JsonElement qidEl) ||
+            qidEl.ValueKind != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(qidEl.GetString()))
+        {
+            return false;
+        }
+
+        string? submissionId = qaEl.TryGetProperty("submissionId", out JsonElement subEl) && subEl.ValueKind == JsonValueKind.String
+            ? subEl.GetString()
+            : corr;
+        bool otherSelected = qaEl.TryGetProperty("otherSelected", out JsonElement oEl) && oEl.ValueKind == JsonValueKind.True;
+        string? customText = qaEl.TryGetProperty("customText", out JsonElement cEl) && cEl.ValueKind == JsonValueKind.String
+            ? cEl.GetString()
+            : null;
+        List<string> selectedIds = [];
+        if (qaEl.TryGetProperty("selectedOptionIds", out JsonElement selEl) && selEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in selEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { } id)
+                {
+                    selectedIds.Add(id);
+                }
+            }
+        }
+
+        payload = new QuestionAnswerPayload(qidEl.GetString()!, sessionId, submissionId, selectedIds, otherSelected, customText);
+        return true;
+    }
+
+    // Claude Code hook cards (Phase 11C): fail closed without a policy store, and check the right as well as the workspace.
+    private static async ValueTask<bool> IsPeerAllowedForClaudeHookAsync(
+        IPairPolicyStore? policyStore,
+        string peerDeviceId,
+        string? projectId,
+        Func<PairPolicy, bool> right,
+        CancellationToken ct)
+    {
+        if (policyStore is null || string.IsNullOrWhiteSpace(projectId))
+        {
+            return false;
+        }
+
+        PairPolicy? policy = await policyStore.GetPolicyAsync(peerDeviceId, ct).ConfigureAwait(false);
+        return policy is not null && right(policy) && policy.AllowedProjects.Contains(projectId);
     }
 
     private static async ValueTask<bool> IsPeerAuthorizedForProjectAsync(

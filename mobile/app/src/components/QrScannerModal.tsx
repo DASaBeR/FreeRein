@@ -1,14 +1,12 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Modal, PermissionsAndroid, Platform, StyleSheet, Text, TouchableOpacity, View} from 'react-native';
 import {Camera, CameraType} from 'react-native-camera-kit';
-import {FREEREIN_RADIUS as R} from '@freerein/connectivity';
-
-const PAIR_PREFIX = 'freerein://pair?';
+import {FREEREIN_RADIUS as R, normalizePairingLink} from '@freerein/connectivity';
 
 interface QrScannerModalProps {
   visible: boolean;
   onClose: () => void;
-  /** Called once with a `freerein://pair?…` link read from the PC Companion QR code. */
+  /** Called once with the pairing link (normalized to `freerein://pair?…`) read from the PC Companion QR code. */
   onScanned: (pairingUri: string) => void;
 }
 
@@ -58,8 +56,8 @@ export function QrScannerModal({visible, onClose, onScanned}: QrScannerModalProp
       if (handled.current) {
         return;
       }
-      const value = event.nativeEvent.codeStringValue?.trim() ?? '';
-      if (!value.startsWith(PAIR_PREFIX)) {
+      const value = normalizePairingLink(event.nativeEvent.codeStringValue ?? '');
+      if (!value) {
         setHint('That is not a FreeRein pairing code. Scan the QR shown by the FreeRein Companion on your computer.');
         return;
       }

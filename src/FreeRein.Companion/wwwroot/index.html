@@ -62,6 +62,13 @@
       </nav>
 
       <main class="main-content" id="mainContent">
+        <!-- Claude Code questions waiting in a hook (Phase 11C-3): shown in every view while Away is on -->
+        <section class="card" id="claude-questions" aria-label="Claude Code is waiting for your answer" style="display:none;margin-bottom:16px;border-inline-start:4px solid var(--coral);">
+          <h3 style="margin-top:0;">Claude Code is waiting for you <span class="pill coral" id="claudeQuestionsPill"></span></h3>
+          <p class="muted" style="margin-top:0;">Answer here or on your phone. The first answer counts.</p>
+          <div id="claudeQuestionsList"></div>
+        </section>
+
         <!-- Contextual First-Run Onboarding Checklist -->
         <section class="onboarding-card" id="onboardingCard" aria-label="Quick setup checklist">
           <div class="onboarding-header">
@@ -160,6 +167,26 @@
             </div>
           </div>
 
+          <section class="card" id="relayCard" style="margin-bottom:16px;">
+            <h3>Connect to Server <span class="pill" id="relayStatePill">Checking…</span></h3>
+            <p class="muted" style="margin-top:0;">
+              Optional. With your own FreeRein server you can pair and use phones that are <strong>not on the same network</strong> (mobile data, another Wi-Fi).
+              The server only forwards encrypted traffic; it cannot read your sessions.
+              Install it with one command on your server, then paste the <code>freerein+server://</code> link it prints here.
+            </p>
+            <div id="relayConnectForm">
+              <div class="field">
+                <label for="relayLinkInput">Server link</label>
+                <input class="input mono" id="relayLinkInput" type="text" autocomplete="off" spellcheck="false" placeholder="freerein+server://…" />
+              </div>
+              <div class="btn-row">
+                <button class="btn" id="relayConnectBtn" onclick="connectRelay()">Connect</button>
+              </div>
+            </div>
+            <div id="relayDetails"></div>
+            <div id="relayFeedback" aria-live="polite"></div>
+          </section>
+
           <div class="grid-2">
             <section class="card">
               <h3>Pair a Phone</h3>
@@ -257,6 +284,21 @@
               </table>
             </div>
           </div>
+
+          <section class="card" id="claudeHooksCard">
+            <h3>Claude Code questions &amp; approvals <span class="pill" id="claudeHooksPill">Checking…</span></h3>
+            <p class="muted" style="margin-top:0;">Lets you answer Claude Code's questions and tool approvals from your phone or browser. FreeRein adds two hooks to your Claude Code settings; your other settings and hooks stay as they are, and a backup is saved first.</p>
+            <div id="claudeHooksDetails"></div>
+            <div id="claudeAwayDetails" style="margin-top:14px;"></div>
+            <div id="claudeHooksFeedback" aria-live="polite"></div>
+          </section>
+
+          <section class="card" id="codexHooksCard">
+            <h3>Codex approvals <span class="pill" id="codexHooksPill">Checking…</span></h3>
+            <p class="muted" style="margin-top:0;">Lets you allow or deny Codex's approval prompts from your phone or browser while Away is on. FreeRein adds one hook to your Codex hooks file; your other hooks stay as they are, and a backup is saved first. Codex runs the hook only after you trust it: open <span class="mono">/hooks</span> in the Codex CLI, or Settings &gt; Hooks in the Codex app.</p>
+            <div id="codexHooksDetails"></div>
+            <div id="codexHooksFeedback" aria-live="polite"></div>
+          </section>
 
           <div class="card">
             <h3>Session Bridge Providers</h3>

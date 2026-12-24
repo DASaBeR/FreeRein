@@ -17,6 +17,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\FreeRein.Companion\FreeRein.Companion.csproj" />
+    <!-- End-to-end pairing through a real in-process Relay (remote access plan 10B). -->
+    <ProjectReference Include="..\..\src\FreeRein.Relay\FreeRein.Relay.csproj" />
   </ItemGroup>
 
 </Project>

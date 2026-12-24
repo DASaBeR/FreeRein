@@ -31,6 +31,7 @@ Phases 0–9 have been implemented and verified across `.NET 10` (`245` tests, `
 | 11 | [implementation/mobile-e2e-results.md](implementation/mobile-e2e-results.md) | Phase 8B live Redmi 9T ↔ `.NET 10` PC Companion end-to-end verification results |
 | 12 | [implementation/network-matrix-results.md](implementation/network-matrix-results.md) | Phase 9A consolidated network & deployment verification matrix |
 | 13 | [assets/brand/README.md](assets/brand/README.md) | Brand identity kit, color palette tokens, and production asset inventory |
+| 14 | [implementation/remote-access-plan.md](implementation/remote-access-plan.md) | Phases 10–12 (planned 2026-12-17): one-command Relay install, remote pairing over the Relay, browser/PWA client (iOS), Linux/macOS Companion, OpenCode |
 
 ## Status legend
 

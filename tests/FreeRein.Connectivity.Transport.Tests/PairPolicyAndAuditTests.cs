@@ -103,6 +103,26 @@ public sealed class PairPolicyAndAuditTests : IDisposable
     }
 
     [Fact]
+    public async Task ClaudeAway_needs_the_prompt_right()
+    {
+        var policyStore = new InMemoryPairPolicyStore();
+        var auditLog = new AppendOnlyAuditLog(new AuditLogOptions { LogDirectory = tempDir });
+        int handled = 0;
+        var inner = new MessageRouter();
+        inner.Register("claude.away", (_, _, _) => { handled++; return ValueTask.FromResult(RouteOutcome.Handled); });
+        var router = new AuthorizedMessageRouter(inner, policyStore, auditLog);
+        await policyStore.SetPolicyAsync(new PairPolicy { PeerDeviceId = "MOB_VIEW", MaySendPrompts = false, MayReadSessions = true });
+        await policyStore.SetPolicyAsync(new PairPolicy { PeerDeviceId = "MOB_PROMPT", MaySendPrompts = true });
+        using JsonDocument body = JsonDocument.Parse("{\"away\":true}");
+
+        Assert.Equal(RouteOutcome.NotAuthorized, await router.RouteAsync("MOB_NONE", new InnerMessage(1, 1, "claude.away", "a1", body.RootElement), CancellationToken.None));
+        Assert.Equal(RouteOutcome.NotAuthorized, await router.RouteAsync("MOB_VIEW", new InnerMessage(1, 1, "claude.away", "a2", body.RootElement), CancellationToken.None));
+        Assert.Equal(0, handled);
+        Assert.Equal(RouteOutcome.Handled, await router.RouteAsync("MOB_PROMPT", new InnerMessage(1, 1, "claude.away", "a3", body.RootElement), CancellationToken.None));
+        Assert.Equal(1, handled);
+    }
+
+    [Fact]
     public async Task Perm_NeverAutoApproved()
     {
         var tracker = new PermissionRequestTracker();

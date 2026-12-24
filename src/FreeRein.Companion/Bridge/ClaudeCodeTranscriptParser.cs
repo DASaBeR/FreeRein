@@ -450,6 +450,11 @@ public static class ClaudeCodeTranscriptParser
             return ($"Tool: {toolName}", null);
         }
 
+        if (string.Equals(toolName, "AskUserQuestion", StringComparison.Ordinal))
+        {
+            return FormatAskUserQuestion(inputEl);
+        }
+
         string? description = ReadString(inputEl, "description");
         string? command = ReadString(inputEl, "command");
         string? filePath = ReadString(inputEl, "file_path") ?? ReadString(inputEl, "path");
@@ -494,6 +499,53 @@ public static class ClaudeCodeTranscriptParser
         }
 
         return (summary, sb.Length > 0 ? sb.ToString() : null);
+    }
+
+    // A question Claude asks in VS Code, shown read-only on the user's devices while the dialog is open (Phase 11C-5):
+    // "Claude asks: <first question>", and each question with its options (○ single choice, ☐ multiple choice).
+    private static (string Summary, string? Input) FormatAskUserQuestion(JsonElement inputEl)
+    {
+        if (!inputEl.TryGetProperty("questions", out JsonElement questions) || questions.ValueKind != JsonValueKind.Array || questions.GetArrayLength() == 0)
+        {
+            return ("Claude asks a question", null);
+        }
+
+        var sb = new StringBuilder();
+        string? first = null;
+        foreach (JsonElement q in questions.EnumerateArray())
+        {
+            string text = ReadString(q, "question") ?? string.Empty;
+            first ??= text;
+            string? header = ReadString(q, "header");
+            bool multi = q.TryGetProperty("multiSelect", out JsonElement m) && m.ValueKind == JsonValueKind.True;
+            if (sb.Length > 0)
+            {
+                sb.Append("\n\n");
+            }
+
+            sb.Append(string.IsNullOrWhiteSpace(header) ? string.Empty : $"[{Truncate(header, 60)}] ").Append(Truncate(text, 600));
+            if (multi)
+            {
+                sb.Append(" (choose one or more)");
+            }
+
+            if (q.TryGetProperty("options", out JsonElement options) && options.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement o in options.EnumerateArray())
+                {
+                    sb.Append("\n  ").Append(multi ? "☐ " : "○ ").Append(Truncate(ReadString(o, "label") ?? string.Empty, 200));
+                    string? desc = ReadString(o, "description");
+                    if (!string.IsNullOrWhiteSpace(desc))
+                    {
+                        sb.Append(" — ").Append(Truncate(desc, 300));
+                    }
+                }
+            }
+        }
+
+        int count = questions.GetArrayLength();
+        string summary = $"Claude asks: {Truncate(first ?? string.Empty, 80)}" + (count > 1 ? $" (+{count - 1} more)" : string.Empty);
+        return (summary, sb.ToString());
     }
 
     private static string ExtractToolResultText(JsonElement block)

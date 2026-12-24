@@ -21,6 +21,11 @@ interface QuestionTabsProps {
   onSubmit: (questionId: string) => void;
 }
 
+/** Claude Code marks its suggestion with "(Recommended)" in the label; the badge already says so, so drop the suffix. */
+function displayLabel(label: string, isRecommended?: boolean): string {
+  return isRecommended ? label.replace(/\s*\(Recommended\)\s*$/i, '') || label : label;
+}
+
 export function QuestionTabs({
   questions,
   activeQuestionId,
@@ -159,7 +164,7 @@ export function QuestionTabs({
                   </View>
                   <View style={styles.optionBody}>
                     <View style={styles.optionLabelRow}>
-                      <Text style={styles.optionLabel}>{opt.label}</Text>
+                      <Text style={styles.optionLabel}>{displayLabel(opt.label, opt.isRecommended)}</Text>
                       {opt.isRecommended ? (
                         <View style={styles.recPill}>
                           <Text style={styles.recPillText}>Recommended</Text>

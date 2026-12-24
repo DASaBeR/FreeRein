@@ -68,8 +68,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Validate docker-compose.yml
-        run: docker compose --env-file deploy/relay/.env.example -f deploy/relay/docker-compose.yml config --quiet
+      - name: Validate Compose files (domain and IP mode)
+        run: |
+          docker compose --env-file deploy/relay/.env.example -f deploy/relay/docker-compose.yml -f deploy/relay/docker-compose.domain.yml config --quiet
+          docker compose --env-file deploy/relay/.env.example -f deploy/relay/docker-compose.yml -f deploy/relay/docker-compose.ip.yml config --quiet
+
+      - name: ShellCheck installer and its end-to-end test
+        run: docker run --rm -v "$PWD:/mnt:ro" koalaman/shellcheck:stable -s sh /mnt/deploy/relay/install.sh /mnt/tests/deploy/install-e2e.sh
 
       - name: Build chiseled non-root Relay image
         run: |
@@ -99,4 +104,14 @@ jobs:
           docker exec freerein-relay-ci dotnet /app/FreeRein.Relay.dll tenant create --name ci-home
           docker exec freerein-relay-ci dotnet /app/FreeRein.Relay.dll invite create --tenant ci-home --ttl 1h --uses 1 > /dev/null
           docker exec freerein-relay-ci dotnet /app/FreeRein.Relay.dll healthcheck --url http://127.0.0.1:9090/metrics --print-body | grep -q 'freerein_relay_active_connections'
+
+      - name: One-command installer end-to-end (IP mode, local registry, digest-pinned image)
+        run: |
+          docker run -d -p 127.0.0.1:5000:5000 --name ci-registry registry:2
+          trap 'docker rm -f ci-registry >/dev/null 2>&1 || true' EXIT
+          docker tag freerein-relay:ci localhost:5000/freerein-relay:ci
+          docker push localhost:5000/freerein-relay:ci
+          IMAGE="$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' localhost:5000/freerein-relay:ci | grep '^localhost:5000/' | head -n 1)"
+          SERVER_IP="$(hostname -I | awk '{ print $1 }')"
+          sudo sh tests/deploy/install-e2e.sh "$PWD/deploy/relay" "$IMAGE" "$SERVER_IP"
 

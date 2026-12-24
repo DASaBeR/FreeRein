@@ -5,11 +5,14 @@
   "scripts": {
     "android": "react-native run-android",
     "start": "react-native start",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:web": "vite build --config web/vite.config.mjs",
+    "dev:web": "vite --config web/vite.config.mjs"
   },
   "dependencies": {
     "@noble/ciphers": "^2.4.0",
     "@noble/curves": "^2.4.0",
+    "jsqr": "^1.4.0",
     "react": "19.3.0",
     "react-native": "0.88.1",
     "react-native-camera-kit": "^18.0.1",
@@ -28,7 +31,11 @@
     "@react-native/metro-config": "0.88.1",
     "@react-native/typescript-config": "0.88.1",
     "@types/react": "^19.2.0",
-    "typescript": "^6.0.3"
+    "@vitejs/plugin-react": "^6.3.1",
+    "react-dom": "19.3.0",
+    "react-native-web": "^0.22.0",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.4"
   },
   "engines": {
     "node": ">= 22.11.0"

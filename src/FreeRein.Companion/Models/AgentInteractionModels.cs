@@ -145,6 +145,36 @@ public sealed class QuestionRequestTracker
         this.timeProvider = timeProvider ?? TimeProvider.System;
     }
 
+    /// <summary>
+    /// Raised after an answer is accepted, outside the tracker's locks, with the resolved question and the payload.
+    /// The Claude Code hook broker (Phase 11C-2) completes waiting hook calls from it.
+    /// </summary>
+    public event Action<AgentQuestion, QuestionAnswerPayload>? Answered;
+
+    /// <summary>
+    /// Ends a still-pending question with <paramref name="status"/> (<c>cancelled</c> or <c>expired</c>).
+    /// Returns the updated question, or <see langword="null"/> when it was unknown or no longer pending.
+    /// </summary>
+    public AgentQuestion? TryEnd(string questionId, string status)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(status);
+        if (!questions.TryGetValue(questionId, out TrackedQuestion? tracked))
+        {
+            return null;
+        }
+
+        lock (tracked.Gate)
+        {
+            if (!string.Equals(tracked.Question.Status, "pending", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            tracked.Question = tracked.Question with { Status = status };
+            return tracked.Question;
+        }
+    }
+
     /// <summary>Registers a new pending question for a session and peer.</summary>
     public bool TryRegister(AgentQuestion question, string peerDeviceId)
     {
@@ -256,6 +286,7 @@ public sealed class QuestionRequestTracker
                 null);
         }
 
+        QuestionResolutionResult accepted;
         lock (tracked.Gate)
         {
             DateTimeOffset now = timeProvider.GetUtcNow();
@@ -312,12 +343,15 @@ public sealed class QuestionRequestTracker
                 AnsweredSummary = formatted,
             };
 
-            return new QuestionResolutionResult(
+            accepted = new QuestionResolutionResult(
                 QuestionResolutionStatus.Accepted,
                 tracked.Question,
                 null,
                 formatted);
         }
+
+        Answered?.Invoke(accepted.Question!, payload);
+        return accepted;
     }
 
     private static (bool Valid, string? Error, string? Formatted) ValidateAndFormat(

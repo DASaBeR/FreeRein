@@ -8,8 +8,10 @@ import {
   DiagnosticCode,
   MobileNetworkController,
   PeerEndpointBook,
+  PendingApprovalsStore,
   QuestionTabsStore,
   RelayAuthClient,
+  RelayPairingError,
   ResumeCursorTracker,
   SecureChannelClient,
   StreamCreditGrantor,
@@ -22,16 +24,22 @@ import {
   buildUnsubscribeSessionRequest,
   createRuntimeWebSocketFactory,
   decodeBase64Url,
+  describeApprovalEnd,
+  describeClaudeStop,
   describeConnectionStatus,
   diagnoseConnectionFailure,
   diagnosticMessage,
   encodeBase64Url,
   fromProtocolError,
+  isValidSpkiPin,
   pairMobileWithQr,
+  pairThroughRelay,
   parseBridgePayload,
   parseErrorCode,
+  normalizePairingLink,
   parseManualEndpoint,
   parsePairingUri,
+  registerWithRelayAfterLocalPairing,
   wrapDirectSocket,
   type ActionableNotification,
   type AgentActivityEvent,
@@ -50,6 +58,7 @@ import {
   type HumanConnectionStatus,
   type InnerMessage,
   type MobileDeviceIdentity,
+  type MobilePairingResult,
   type NoiseCrypto,
   type NonVpnNetworkMonitor,
   type NotificationPreferences,
@@ -58,7 +67,11 @@ import {
 } from '@freerein/connectivity';
 import {
   authenticateBiometric,
+  DEVICE_NAME,
+  DEVICE_PLATFORM,
+  SUPPORTS_DIRECT_CONNECTIONS,
   loadKeystoreJson,
+  relayUnsupportedReason,
   saveKeystoreJson,
   setRelaySpkiPins,
   startLocalHostDiscovery,
@@ -90,6 +103,12 @@ export interface PendingPermissionModal {
   readonly summary: string;
 }
 
+/** The Claude Code Away switch as the PC reports it (Phase 11C-5). */
+export interface ClaudeAwayState {
+  readonly away: boolean;
+  readonly waitMinutes: number;
+}
+
 export interface AvailableProjectItem {
   readonly projectId: string;
   readonly displayName: string;
@@ -109,6 +128,12 @@ export interface SessionSnapshot {
   readonly statusMessage: string;
   readonly pendingSas: PendingSasPrompt | null;
   readonly pendingPermission: PendingPermissionModal | null;
+  /** Approvals waiting, including the one shown (several Claude Code sessions can ask at once). */
+  readonly pendingPermissionCount: number;
+  /** Sessions with a question or approval waiting for the user, for "waiting for you" badges. */
+  readonly waitingSessionIds: readonly string[];
+  /** The Claude Code Away switch, or null until the PC reports it (older Companion, or no right to see it). */
+  readonly claudeAway: ClaudeAwayState | null;
   readonly consoleLines: string[];
   readonly activeSessionId: string | null;
   readonly selectedProjectId: string | null;
@@ -140,6 +165,16 @@ export interface SessionSnapshot {
 }
 
 const PAIRED_PC_KEY = 'paired_pc_v1';
+
+/** Host part of a `wss://host[:port]/path` URL (IPv6 kept in brackets), used to key certificate pins. */
+function relayHost(url: string): string {
+  const rest = url.replace(/^wss?:\/\//i, '');
+  if (rest.startsWith('[')) {
+    const close = rest.indexOf(']');
+    return close > 0 ? rest.slice(0, close + 1) : '';
+  }
+  return rest.split(/[/:?#]/)[0] ?? '';
+}
 const SETTINGS_KEY = 'settings_v1';
 
 interface StoredSettings {
@@ -174,7 +209,8 @@ export class MobileSessionController {
   private relayClient: RelayAuthClient | null = null;
   private pairedPc: StoredPairedPc | null = null;
   private pendingSas: PendingSasPrompt | null = null;
-  private pendingPermission: PendingPermissionModal | null = null;
+  private readonly approvals = new PendingApprovalsStore();
+  private claudeAway: ClaudeAwayState | null = null;
   private consoleLines: string[] = [];
   private activeSessionId: string | null = null;
   private activeBridgedSessionId: string | null = null;
@@ -218,9 +254,18 @@ export class MobileSessionController {
     return () => this.listeners.delete(listener);
   }
 
+  /**
+   * Which questions the Question Tabs show: the open session's, or every session's while a question waits somewhere
+   * else (a Claude Code session in VS Code asking while the user is away), so nothing waits unseen.
+   */
+  private questionScope(): string | null {
+    return this.questionStore.hasPendingOutside(this.activeSessionId) ? null : this.activeSessionId;
+  }
+
   getSnapshot(): SessionSnapshot {
-    const activeQuestions = this.questionStore.listQuestions(this.activeSessionId);
-    const activeQId = this.questionStore.getActiveQuestionId(this.activeSessionId);
+    const questionScope = this.questionScope();
+    const activeQuestions = this.questionStore.listQuestions(questionScope);
+    const activeQId = this.questionStore.getActiveQuestionId(questionScope);
     const connStatus = describeConnectionStatus({
       connected: this.channel !== null,
       connecting: this.connecting,
@@ -254,7 +299,10 @@ export class MobileSessionController {
       lastRttMs: this.lastRttMs,
       statusMessage: this.statusMessage,
       pendingSas: this.pendingSas,
-      pendingPermission: this.pendingPermission,
+      pendingPermission: this.approvals.first(),
+      pendingPermissionCount: this.approvals.list().length,
+      waitingSessionIds: [...new Set([...this.questionStore.pendingSessionIds(), ...this.approvals.sessionIds()])],
+      claudeAway: this.claudeAway,
       consoleLines: this.consoleLines,
       activeSessionId: this.activeSessionId,
       selectedProjectId: effectiveProject,
@@ -277,7 +325,7 @@ export class MobileSessionController {
       activeRawOutput: this.activeSessionId ? this.activityStore.getRawOutput(this.activeSessionId) : '',
       questions: activeQuestions,
       activeQuestionId: activeQId,
-      pendingQuestionCount: this.questionStore.getPendingCount(this.activeSessionId),
+      pendingQuestionCount: this.questionStore.getPendingCount(questionScope),
       unseenQuestionCount: this.questionStore.getUnseenCount(),
       activeQuestionDraft: activeQId ? this.questionStore.getDraft(activeQId) : null,
       recentNotification: this.recentNotification,
@@ -307,6 +355,7 @@ export class MobileSessionController {
     const saved = await loadKeystoreJson<StoredPairedPc>(PAIRED_PC_KEY);
     if (saved) {
       this.pairedPc = saved;
+      this.applyPins();
       this.endpointBook.setEndpoints(saved.pcDeviceId, saved.endpoints);
       this.setupNetworkController(saved.pcDeviceId);
       this.statusMessage = 'Ready to connect to your computer';
@@ -454,96 +503,153 @@ export class MobileSessionController {
         return false;
       }
 
-      const candidateUrls: string[] = [];
-      if (overrideEndpointUrl) {
-        candidateUrls.push(overrideEndpointUrl);
-      } else {
-        for (const lan of parsed.value.lanEndpoints) {
-          const ep = parseManualEndpoint(lan, 'lan');
-          if (ep.ok) candidateUrls.push(ep.value.url);
-        }
-        if (parsed.value.relayUrl) {
-          candidateUrls.push(parsed.value.relayUrl);
-        }
+      const qr = parsed.value;
+      qr.psk.fill(0); // pairMobileWithQr / pairThroughRelay parse the URI again; keep no extra copy of the secret.
+      const relayUrl = overrideEndpointUrl ? undefined : qr.relayUrl;
+      const relayPin = qr.relaySpkiPin && isValidSpkiPin(qr.relaySpkiPin) ? qr.relaySpkiPin : undefined;
+      if (relayUrl && relayPin) {
+        // IP-mode servers use a self-signed certificate: trust exactly the key the PC put in the QR.
+        this.applyPins({url: relayUrl, pin: relayPin});
       }
 
-      if (candidateUrls.length === 0) {
+      const relayProblem = relayUrl ? relayUnsupportedReason(relayUrl) : null;
+      if (relayProblem) {
         this.connecting = false;
-        this.statusMessage = 'No reachable network address was found in that pairing code.';
+        this.statusMessage = relayProblem;
         this.emit();
         return false;
       }
 
+      const lanUrls: string[] = [];
+      if (!SUPPORTS_DIRECT_CONNECTIONS) {
+        // A browser page cannot open ws:// connections to the PC (mixed content); it pairs through the server only.
+      } else if (overrideEndpointUrl) {
+        lanUrls.push(overrideEndpointUrl);
+      } else {
+        for (const lan of qr.lanEndpoints) {
+          const ep = parseManualEndpoint(lan, 'lan');
+          if (ep.ok) lanUrls.push(ep.value.url);
+        }
+      }
+
+      if (lanUrls.length === 0 && !relayUrl) {
+        this.connecting = false;
+        this.statusMessage = SUPPORTS_DIRECT_CONNECTIONS
+          ? 'No reachable network address was found in that pairing code.'
+          : 'This pairing code works on the same Wi-Fi only. Connect your computer to your FreeRein server (Devices & Pairing → Connect to Server), then show a new QR.';
+        this.emit();
+        return false;
+      }
+
+      const confirmSas = (sasCode: string, pcDeviceId: string, pcFingerprint: string): Promise<boolean> => {
+        console.log(`FREEREIN_E2E ${JSON.stringify({event: 'sas_ready', sasCode, pcDeviceId})}`);
+        return new Promise<boolean>(resolve => {
+          this.pendingSas = {
+            sasCode,
+            pcDeviceId,
+            pcFingerprint,
+            resolve: approved => {
+              this.pendingSas = null;
+              this.emit();
+              resolve(approved);
+            },
+          };
+          this.statusMessage = `Confirm 6-digit code ${sasCode} on your computer`;
+          this.emit();
+        });
+      };
+
+      // 1. Same network: talk to the PC directly.
       let lastPairErr: unknown = null;
-      let targetUrl = candidateUrls[0]!;
-      let result: Awaited<ReturnType<typeof pairMobileWithQr>> | null = null;
-      for (const candidate of candidateUrls) {
+      let result: MobilePairingResult | null = null;
+      let viaRelay = false;
+      for (const candidate of lanUrls) {
         try {
           const ws = await this.socketFactory(candidate);
           const transport: FrameTransport = wrapDirectSocket(ws, 'lan');
-          targetUrl = candidate;
-          result = await pairMobileWithQr(
-            transport,
-            this.identity,
-            'FreeRein Android',
-            'android',
-            qrUri,
-            async (sasCode, pcDeviceId, pcFingerprint) => {
-              console.log(`FREEREIN_E2E ${JSON.stringify({event: 'sas_ready', sasCode, pcDeviceId})}`);
-              return new Promise<boolean>(resolve => {
-                this.pendingSas = {
-                  sasCode,
-                  pcDeviceId,
-                  pcFingerprint,
-                  resolve: approved => {
-                    this.pendingSas = null;
-                    this.emit();
-                    resolve(approved);
-                  },
-                };
-                this.statusMessage = `Confirm 6-digit code ${sasCode} on your computer`;
-                this.emit();
-              });
-            },
-            {mode: 'direct', crypto: this.crypto},
-          );
+          result = await pairMobileWithQr(transport, this.identity, DEVICE_NAME, DEVICE_PLATFORM, qrUri, confirmSas, {
+            mode: 'direct',
+            crypto: this.crypto,
+          });
           break;
         } catch (candidateErr) {
           lastPairErr = candidateErr;
+          if (candidateErr instanceof Error && candidateErr.message.includes('rejected SAS')) {
+            throw candidateErr;
+          }
         }
+      }
+
+      // 2. Anywhere else: through the user's own server (remote access plan 10B).
+      if (!result && relayUrl) {
+        this.statusMessage = 'Connecting through your server…';
+        this.emit();
+        const outcome = await pairThroughRelay(this.identity, this.socketFactory, qrUri, confirmSas, {
+          deviceName: DEVICE_NAME,
+          platform: DEVICE_PLATFORM,
+          crypto: this.crypto,
+        });
+        result = outcome.result;
+        viaRelay = true;
+        // The pairing channel is addressed to a short-lived rendezvous; the session continues over Noise_KK below.
+        await outcome.result.channel.close().catch(() => {});
+        await outcome.relay.close().catch(() => {});
       }
 
       if (!result) {
         throw lastPairErr ?? new Error('Unable to reach your computer on any pairing address');
       }
 
-      const endpoints: ConnectionEndpoint[] = candidateUrls.map(url => ({
-        kind: url.startsWith('wss://') ? 'relay' : 'lan',
-        url,
-      }));
+      const endpoints: ConnectionEndpoint[] = lanUrls.map(url => ({kind: 'lan', url}));
+      if (relayUrl) {
+        endpoints.push({kind: 'relay', url: relayUrl});
+      }
       const stored: StoredPairedPc = {
         pcDeviceId: result.pcDeviceId,
         pcFingerprint: result.pcFingerprint,
         pcStaticPublicKeyB64: encodeBase64Url(result.pcStaticPublicKey),
         pcSigningPublicKeyB64: encodeBase64Url(result.pcSigningPublicKey),
         endpoints,
+        ...(relayUrl ? {relayUrl} : {}),
+        ...(relayUrl && relayPin ? {relaySpkiPin: relayPin} : {}),
         pairedAtIso: new Date().toISOString(),
       };
       this.pairedPc = stored;
       this.endpointBook.setEndpoints(stored.pcDeviceId, endpoints);
       this.setupNetworkController(stored.pcDeviceId);
       await saveKeystoreJson(PAIRED_PC_KEY, stored);
+      if (relayUrl) {
+        // Show the server in Settings (the manual card is now only an advanced fallback).
+        this.relayUrl = relayUrl;
+        this.relaySpkiPin = relayPin ?? '';
+        this.applyPins();
+        await this.saveSettings();
+      }
+      this.pairingSucceededBanner = true;
+      console.log(`FREEREIN_E2E ${JSON.stringify({event: 'paired', pcDeviceId: stored.pcDeviceId, via: viaRelay ? 'relay' : 'lan'})}`);
+
+      if (viaRelay) {
+        this.connecting = false;
+        this.statusMessage = 'Paired! Connecting through your server…';
+        this.emit();
+        return await this.connectPairedPc(relayUrl);
+      }
+
+      if (relayUrl) {
+        // Paired on the local network: also join the PC's server now, so this phone can reach it from anywhere later.
+        void registerWithRelayAfterLocalPairing(this.identity, this.socketFactory, relayUrl, qr.relayInvite, result).then(ok => {
+          console.log(`FREEREIN_E2E ${JSON.stringify({event: 'relay_registered', ok})}`);
+        });
+      }
 
       this.channel = result.channel;
       this.connecting = false;
       this.reconnecting = false;
       this.activeEndpointKind = 'lan';
       this.activeModeLabel = 'Local Wi-Fi';
-      this.pairingSucceededBanner = true;
       this.lastDiagnostic = null;
       this.networkController?.onConnected('lan', Date.now());
       this.statusMessage = 'Paired and connected securely!';
-      console.log(`FREEREIN_E2E ${JSON.stringify({event: 'paired', pcDeviceId: stored.pcDeviceId})}`);
       this.emit();
       void this.runReceiveLoop(result.channel);
       void this.syncWorkspaceCatalog();
@@ -552,11 +658,18 @@ export class MobileSessionController {
       this.connecting = false;
       this.pendingSas = null;
       const errText = err instanceof Error ? err.message : String(err);
-      this.lastDiagnostic = diagnoseConnectionFailure({
-        endpointKind: 'lan',
-        outcome: errText.toLowerCase().includes('timeout') ? 'timeout' : 'refused',
-        mdnsDiscovered: this.discoveredHosts.length > 0,
-      });
+      if (err instanceof RelayPairingError) {
+        this.lastDiagnostic = {
+          code: err.failure.code === 'unreachable' ? DiagnosticCode.RelayUnreachable : DiagnosticCode.AuthFailed,
+          message: `${err.failure.message} ${err.failure.hint}`,
+        };
+      } else {
+        this.lastDiagnostic = diagnoseConnectionFailure({
+          endpointKind: 'lan',
+          outcome: errText.toLowerCase().includes('timeout') ? 'timeout' : 'refused',
+          mdnsDiscovered: this.discoveredHosts.length > 0,
+        });
+      }
       this.statusMessage = this.lastDiagnostic.message;
       console.log(`FREEREIN_E2E ${JSON.stringify({event: 'pair_error', error: errText})}`);
       this.emit();
@@ -588,10 +701,12 @@ export class MobileSessionController {
 
     const candidateMap = new Map<string, ConnectionEndpoint>();
     if (explicitUrl) {
-      candidateMap.set(explicitUrl, {kind: 'lan', url: explicitUrl});
+      candidateMap.set(explicitUrl, this.pairedPc.endpoints.find(e => e.url === explicitUrl) ?? {kind: 'lan', url: explicitUrl});
     } else {
       for (const ep of this.pairedPc.endpoints) {
-        candidateMap.set(ep.url, ep);
+        if (SUPPORTS_DIRECT_CONNECTIONS || ep.kind === 'relay') {
+          candidateMap.set(ep.url, ep);
+        }
       }
       // Include freshly mDNS-discovered LAN hosts in case PC IP changed via DHCP!
       for (const host of this.discoveredHosts) {
@@ -961,6 +1076,8 @@ export class MobileSessionController {
         p.submissionId.slice(0, 64),
       );
       this.questionStore.markSubmitted(p.questionId, p.formattedSummary);
+      // Like VS Code's question form: after one answer, go on to the next unanswered question.
+      this.questionStore.jumpToNextPending(this.questionScope());
       this.statusMessage = 'Answer sent to your agent';
       this.emit();
       return true;
@@ -975,7 +1092,7 @@ export class MobileSessionController {
   }
 
   async resolvePermission(decision: 'allow' | 'deny', scope = 'once'): Promise<void> {
-    const req = this.pendingPermission;
+    const req = this.approvals.first();
     if (!this.channel || !req) return;
     if (decision === 'allow' && !(await this.ensureBiometric('permission_decision'))) {
       return;
@@ -986,7 +1103,17 @@ export class MobileSessionController {
       `pm-${req.requestId}`,
     );
     this.appendConsole(`[permission ${req.requestId}: ${decision}]`);
-    this.pendingPermission = null;
+    this.approvals.end(req.requestId);
+    this.emit();
+  }
+
+  /** Turns the Claude Code Away switch on or off on the PC (Phase 11C-5); the PC replies with the new state. */
+  async setClaudeAway(away: boolean): Promise<void> {
+    if (!this.channel) return;
+    await this.channel.send('claude.away', {away}, 'claude-away');
+    this.statusMessage = away
+      ? "You're away: Claude Code's questions and approvals come here"
+      : "You're back: Claude Code asks in VS Code";
     this.emit();
   }
 
@@ -999,7 +1126,7 @@ export class MobileSessionController {
 
   /** Handles actionable deep links such as `freerein://session/<id>/question/<qid>`. */
   handleDeepLink(url: string): 'pair' | 'activity' | null {
-    if (url.startsWith('freerein://pair?')) {
+    if (normalizePairingLink(url)) {
       return 'pair';
     }
     const match = /^freerein:\/\/session\/([^/]+)(?:\/question\/([^/?]+))?/.exec(url);
@@ -1226,6 +1353,27 @@ export class MobileSessionController {
             const st = String(msg.body.status ?? 'answered') as AgentQuestion['status'] | 'error';
             const message = typeof msg.body.message === 'string' ? msg.body.message : null;
             this.questionStore.applyRemoteState(msg.body.questionId, st, message);
+          } else if (rType === 'permission_state' && typeof msg.body.requestId === 'string') {
+            // Decided on another device or the PC, expired, or moved back to VS Code: close the card.
+            const wasWaiting = this.approvals.list().some(a => a.requestId === msg.body.requestId);
+            this.approvals.end(msg.body.requestId);
+            if (wasWaiting) {
+              this.statusMessage = describeApprovalEnd(
+                String(msg.body.status ?? ''),
+                typeof msg.body.message === 'string' ? msg.body.message : null,
+              );
+            }
+          } else if (rType === 'claude_stop' && typeof msg.body.sessionId === 'string') {
+            // Stop of a Claude Code session in VS Code (11C-7b): it lands at Claude's next step.
+            this.statusMessage = describeClaudeStop(
+              String(msg.body.status ?? ''),
+              typeof msg.body.message === 'string' ? msg.body.message : null,
+            );
+          } else if (rType === 'claude_away' && typeof msg.body.away === 'boolean') {
+            this.claudeAway = {
+              away: msg.body.away,
+              waitMinutes: typeof msg.body.waitMinutes === 'number' ? msg.body.waitMinutes : 60,
+            };
           }
           }
         } else if (msg.kind === 'agent.stream') {
@@ -1255,13 +1403,15 @@ export class MobileSessionController {
           const sid = String(msg.body.sessionId ?? this.activeSessionId ?? '');
           const tool = String(msg.body.tool ?? 'tool');
           const summary = String(msg.body.summary ?? 'Agent requested permission');
-          this.pendingPermission = {
+          const added = this.approvals.upsert({
             requestId: String(msg.body.requestId ?? ''),
             sessionId: sid,
             tool,
             summary,
-          };
-          this.emitNotification('approval', {sessionId: sid, sensitiveDetail: `${tool}: ${summary}`});
+          });
+          if (added) {
+            this.emitNotification('approval', {sessionId: sid, sensitiveDetail: `${tool}: ${summary}`});
+          }
         } else if (msg.kind === 'error') {
           const code = String(msg.body.code ?? 'ERROR');
           if (code === 'RESUME_GAP') {
@@ -1319,13 +1469,17 @@ export class MobileSessionController {
     this.consoleLines = [...this.consoleLines.slice(-199), line];
   }
 
-  private applyPins(): void {
-    if (this.relayUrl && this.relaySpkiPin) {
-      const host = this.relayUrl.replace(/^wss?:\/\//, '').split(/[/:]/)[0] ?? '';
-      if (host) {
-        setRelaySpkiPins({[host]: this.relaySpkiPin});
-      }
-    }
+  private applyPins(extra?: {url: string; pin: string}): void {
+    const pins: Record<string, string> = {};
+    const add = (url: string | undefined, pin: string | undefined) => {
+      if (!url || !pin) return;
+      const host = relayHost(url);
+      if (host) pins[host] = pin;
+    };
+    add(this.pairedPc?.relayUrl, this.pairedPc?.relaySpkiPin);
+    add(this.relayUrl, this.relaySpkiPin);
+    add(extra?.url, extra?.pin);
+    setRelaySpkiPins(pins);
   }
 
   private async saveSettings(): Promise<void> {

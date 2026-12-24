@@ -25,7 +25,9 @@ public sealed class PairingQrPayload : IDisposable
         long expiresAtUnixSeconds,
         IReadOnlyList<string>? lanEndpoints = null,
         string? relayUrl = null,
-        string? rendezvousId = null)
+        string? rendezvousId = null,
+        string? relaySpkiPin = null,
+        string? relayInvite = null)
     {
         if (version != ProtocolConstants.MajorVersion)
         {
@@ -58,6 +60,21 @@ public sealed class PairingQrPayload : IDisposable
             throw new ArgumentException("relay and rv must either both be present or both be omitted.");
         }
 
+        if (relayUrl is null && (relaySpkiPin is not null || relayInvite is not null))
+        {
+            throw new ArgumentException("rp and ri are only allowed together with relay and rv.");
+        }
+
+        if (relaySpkiPin is not null && !EnrollmentLink.IsValidSpkiPin(relaySpkiPin))
+        {
+            throw new ArgumentException("Invalid relay SPKI pin.", nameof(relaySpkiPin));
+        }
+
+        if (relayInvite is not null && !Base64Url.TryDecode(relayInvite, 32, out _))
+        {
+            throw new ArgumentException("Invalid relay invite.", nameof(relayInvite));
+        }
+
         Version = version;
         PcDeviceId = pcDeviceId;
         PcStaticPublicKey = pcStaticPublicKey.ToArray();
@@ -68,6 +85,8 @@ public sealed class PairingQrPayload : IDisposable
         LanEndpoints = lanEndpoints is null ? [] : lanEndpoints.ToArray();
         RelayUrl = relayUrl;
         RendezvousId = rendezvousId;
+        RelaySpkiPin = relaySpkiPin;
+        RelayInvite = relayInvite;
     }
 
     /// <summary>Pairing URI version (1).</summary>
@@ -94,6 +113,15 @@ public sealed class PairingQrPayload : IDisposable
     /// <summary>Optional single-use Relay rendezvous ID (Mode C).</summary>
     public string? RendezvousId { get; }
 
+    /// <summary>Optional leaf SPKI pin of a self-signed Relay certificate (<c>sha256/&lt;base64&gt;</c>, query key <c>rp</c>).</summary>
+    public string? RelaySpkiPin { get; }
+
+    /// <summary>
+    /// Optional single-use Relay enrollment invite for the scanning phone (query key <c>ri</c>, remote access plan 10B).
+    /// Secret: never logged and never included in <see cref="ToString"/>.
+    /// </summary>
+    public string? RelayInvite { get; }
+
     /// <summary>Copies the 32-byte one-time pairing secret into a fresh array. Caller must zero it after use.</summary>
     public byte[] CopyPsk()
     {
@@ -115,7 +143,7 @@ public sealed class PairingQrPayload : IDisposable
 
     /// <inheritdoc />
     public override string ToString() =>
-        $"PairingQrPayload (v={Version}, pc={PcDeviceId}, exp={ExpiresAtUnixSeconds}, lan={LanEndpoints.Count}, relay={(RelayUrl is not null ? "set" : "none")}, psk=[redacted])";
+        $"PairingQrPayload (v={Version}, pc={PcDeviceId}, exp={ExpiresAtUnixSeconds}, lan={LanEndpoints.Count}, relay={(RelayUrl is not null ? "set" : "none")}, psk=[redacted]{(RelayInvite is not null ? ", invite=[redacted]" : string.Empty)})";
 }
 
 /// <summary>
@@ -127,6 +155,35 @@ public static class PairingUri
     public static readonly TimeSpan MaxLifetime = TimeSpan.FromSeconds(120);
 
     private const string Prefix = "freerein://pair?";
+
+    /// <summary>
+    /// Turns a <c>freerein://pair?…</c> QR into the web form <c>https://&lt;relay host&gt;/pair#…</c> (remote access plan
+    /// 11): a phone's camera opens it in the browser app served by the Relay, and the FreeRein app reads it too. The
+    /// payload moves into the URL fragment, which browsers never send to the server. Only for Relays with a publicly
+    /// trusted certificate (domain mode): browsers cannot use a pinned self-signed one.
+    /// </summary>
+    /// <param name="qrUri">A QR built by <see cref="Encode"/>.</param>
+    /// <param name="relayUrl">The Relay's <c>wss://</c> URL; its host and port become the link's.</param>
+    public static string ToWebLink(string qrUri, string relayUrl)
+    {
+        ArgumentNullException.ThrowIfNull(qrUri);
+        ArgumentNullException.ThrowIfNull(relayUrl);
+        if (!qrUri.StartsWith(Prefix, StringComparison.Ordinal) || qrUri.Length == Prefix.Length)
+        {
+            throw new ArgumentException("Not a FreeRein pairing URI.", nameof(qrUri));
+        }
+
+        if (!Uri.TryCreate(relayUrl, UriKind.Absolute, out Uri? relay) ||
+            !string.Equals(relay.Scheme, "wss", StringComparison.Ordinal) ||
+            !string.IsNullOrEmpty(relay.UserInfo) ||
+            relay.HostNameType is not (UriHostNameType.Dns or UriHostNameType.IPv4))
+        {
+            throw new ArgumentException("The Relay URL must be wss:// with a host name.", nameof(relayUrl));
+        }
+
+        string authority = relay.IsDefaultPort ? relay.IdnHost : $"{relay.IdnHost}:{relay.Port}";
+        return $"https://{authority.ToLowerInvariant()}/pair#{qrUri[Prefix.Length..]}";
+    }
     private const int MaxUriLength = 2048;
     private const int MaxLanEndpoints = 8;
 
@@ -173,6 +230,15 @@ public static class PairingUri
 
                 sb.Append("&relay=").Append(Uri.EscapeDataString(payload.RelayUrl));
                 sb.Append("&rv=").Append(payload.RendezvousId);
+                if (payload.RelaySpkiPin is not null)
+                {
+                    sb.Append("&rp=").Append(Uri.EscapeDataString(payload.RelaySpkiPin));
+                }
+
+                if (payload.RelayInvite is not null)
+                {
+                    sb.Append("&ri=").Append(payload.RelayInvite);
+                }
             }
 
             return sb.ToString();
@@ -352,7 +418,46 @@ public static class PairingUri
                 }
             }
 
-            payload = new PairingQrPayload(version, pcId, pk, sk, s, exp, lanList, relayUrl, rv);
+            string? relayPin = null;
+            string? relayInvite = null;
+            bool hasPin = fields.TryGetValue("rp", out string? rpRaw);
+            bool hasInvite = fields.TryGetValue("ri", out string? riRaw);
+            if ((hasPin || hasInvite) && relayUrl is null)
+            {
+                error = new ProtocolError(ProtocolErrorCode.MalformedFrame, "rp and ri require relay and rv");
+                return false;
+            }
+
+            if (hasPin)
+            {
+                try
+                {
+                    relayPin = Uri.UnescapeDataString(rpRaw!);
+                }
+                catch (UriFormatException)
+                {
+                    relayPin = null;
+                }
+
+                if (!EnrollmentLink.IsValidSpkiPin(relayPin))
+                {
+                    error = new ProtocolError(ProtocolErrorCode.MalformedFrame, "invalid relay certificate pin");
+                    return false;
+                }
+            }
+
+            if (hasInvite)
+            {
+                if (!Base64Url.TryDecode(riRaw, 32, out _))
+                {
+                    error = new ProtocolError(ProtocolErrorCode.MalformedFrame, "invalid relay invite");
+                    return false;
+                }
+
+                relayInvite = riRaw;
+            }
+
+            payload = new PairingQrPayload(version, pcId, pk, sk, s, exp, lanList, relayUrl, rv, relayPin, relayInvite);
             error = default;
             return true;
         }

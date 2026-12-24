@@ -30,6 +30,17 @@ export interface PairingQrPayload {
   readonly lanEndpoints: readonly string[];
   readonly relayUrl?: string;
   readonly rendezvousId?: string;
+  /** `rp`: SPKI pin (`sha256/<base64>`) of a Relay with a self-signed certificate (remote access plan 10B). */
+  readonly relaySpkiPin?: string;
+  /** `ri`: single-use invite that lets this phone enroll with the PC's Relay. A secret: never log it. */
+  readonly relayInvite?: string;
+}
+
+const SPKI_PIN_PATTERN = /^sha256\/[A-Za-z0-9+/]{43}=$/;
+
+/** True for a `sha256/<base64 of 32 bytes>` leaf SPKI pin, the format the Relay installer prints. */
+export function isValidSpkiPin(pin: string): boolean {
+  return SPKI_PIN_PATTERN.test(pin);
 }
 
 export interface PairStatement {
@@ -115,12 +126,34 @@ export function decodeBase64Url(encoded: string, expectedLength: number): Uint8A
   return out;
 }
 
-/** Strictly parses a `freerein://pair?...` QR URI (pairing doc section 3.1). */
+const WEB_PAIR_LINK = /^https:\/\/([A-Za-z0-9.-]+(?::\d{1,5})?)\/pair#([^#\s]+)$/;
+
+/**
+ * A pairing link in either form: the app form `freerein://pair?<query>` or the web form
+ * `https://<server>/pair#<query>` (remote access plan 11). The web form opens the browser app from a phone's camera; the
+ * fragment never reaches the server. Returns the app form, or `null` when the text is neither.
+ */
+export function normalizePairingLink(text: string): string | null {
+  const trimmed = text.trim();
+  if (trimmed.startsWith(PAIRING_URI_PREFIX)) {
+    return trimmed;
+  }
+  const web = WEB_PAIR_LINK.exec(trimmed);
+  return web ? PAIRING_URI_PREFIX + web[2] : null;
+}
+
+/** The host (and port) a web-form pairing link was issued for, or `null` for the app form / invalid links. */
+export function webPairingLinkHost(text: string): string | null {
+  return WEB_PAIR_LINK.exec(text.trim())?.[1]?.toLowerCase() ?? null;
+}
+
+/** Strictly parses a pairing QR (pairing doc section 3.1), in the app form or the web form (see {@link normalizePairingLink}). */
 export function parsePairingUri(
-  uri: string,
+  link: string,
   nowUnixSeconds: number = Math.floor(Date.now() / 1000),
 ): Result<PairingQrPayload> {
-  if (!uri || uri.length > MAX_URI_LENGTH || !uri.startsWith(PAIRING_URI_PREFIX)) {
+  const uri = link && link.length <= MAX_URI_LENGTH ? normalizePairingLink(link) : null;
+  if (!uri || uri.length > MAX_URI_LENGTH) {
     return fail(ProtocolErrorCode.MalformedFrame, 'invalid pairing URI');
   }
   const query = uri.slice(PAIRING_URI_PREFIX.length);
@@ -228,6 +261,30 @@ export function parsePairingUri(
     rendezvousId = rvRaw;
   }
 
+  const rpRaw = fields.get('rp');
+  const riRaw = fields.get('ri');
+  if ((rpRaw !== undefined || riRaw !== undefined) && relayUrl === undefined) {
+    s.fill(0);
+    return fail(ProtocolErrorCode.MalformedFrame, 'rp and ri require relay and rv');
+  }
+  let relaySpkiPin: string | undefined;
+  if (rpRaw !== undefined) {
+    try {
+      relaySpkiPin = decodeURIComponent(rpRaw);
+    } catch {
+      s.fill(0);
+      return fail(ProtocolErrorCode.MalformedFrame, 'invalid relay pin encoding');
+    }
+    if (!isValidSpkiPin(relaySpkiPin)) {
+      s.fill(0);
+      return fail(ProtocolErrorCode.MalformedFrame, 'invalid relay pin');
+    }
+  }
+  if (riRaw !== undefined && !decodeBase64Url(riRaw, 32)) {
+    s.fill(0);
+    return fail(ProtocolErrorCode.MalformedFrame, 'invalid relay invite');
+  }
+
   return ok({
     version,
     pcDeviceId: pcId,
@@ -237,6 +294,8 @@ export function parsePairingUri(
     expiresAtUnixSeconds: exp,
     lanEndpoints,
     ...(relayUrl !== undefined && rendezvousId !== undefined ? {relayUrl, rendezvousId} : {}),
+    ...(relaySpkiPin !== undefined ? {relaySpkiPin} : {}),
+    ...(riRaw !== undefined ? {relayInvite: riRaw} : {}),
   });
 }
 

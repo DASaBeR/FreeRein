@@ -1,0 +1,11 @@
+# Domain mode: Caddy obtains a Let's Encrypt certificate for RELAY_DOMAIN.
+# Needs ports 80 and 443 reachable from the internet. Selected by COMPOSE_FILE in .env.
+services:
+  caddy:
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    environment:
+      - RELAY_DOMAIN=${RELAY_DOMAIN:?Set RELAY_DOMAIN for domain mode}

@@ -76,7 +76,10 @@ export {
   encodeBase64Url,
   encodePairStatementCanonical,
   encodePairingMessage3Payload,
+  isValidSpkiPin,
+  normalizePairingLink,
   parsePairingUri,
+  webPairingLinkHost,
   signPairStatement,
   verifyPairStatement,
   type PairStatement,
@@ -124,6 +127,18 @@ export {
   type RelayPresenceUpdate,
 } from './relay-client';
 export {
+  RelayPairingError,
+  connectRelayWithOptionalEnroll,
+  describeRelayFailure,
+  pairThroughRelay,
+  registerWithRelayAfterLocalPairing,
+  submitPairGrant,
+  type RelayFailure,
+  type RelayFailureCode,
+  type RelayPairingOptions,
+  type RelayPairingOutcome,
+} from './relay-pairing';
+export {
   SecureChannelClient,
   pairMobileWithQr,
   type MobilePairingResult,
@@ -157,6 +172,7 @@ export {
   type QuestionSubmissionPayload,
   type QuestionValidationResult,
 } from './questions';
+export {PendingApprovalsStore, describeApprovalEnd, describeClaudeStop, type ApprovalEndStatus, type PendingApproval} from './approvals';
 export {
   DEFAULT_NOTIFICATION_PREFERENCES,
   buildActionableNotification,
@@ -199,3 +215,4 @@ export {
   type MarkdownInline,
   type MarkdownListItem,
 } from './markdown-parser';
+export {EncryptedKeyValueStore, type KeyValueBackend} from './secure-store';

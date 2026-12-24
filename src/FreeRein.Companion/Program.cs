@@ -2,6 +2,7 @@ using System.Net;
 using FreeRein.Companion.Adapters;
 using FreeRein.Companion.Bridge;
 using FreeRein.Companion.Connectivity;
+using FreeRein.Companion.Hooks;
 using FreeRein.Companion.Models;
 using FreeRein.Companion.Storage;
 using FreeRein.Connectivity;
@@ -132,9 +133,14 @@ public sealed class Program
                     ? opts.ClaudeProjectsDirectory!
                     : (isTesting ? Path.Combine(opts.DataDir, "_test-claude-projects") : new ClaudeCodeBridgeOptions().ProjectsDirectory),
             };
-            return new ClaudeCodeSessionBridgeProvider(
+            var claudeProvider = new ClaudeCodeSessionBridgeProvider(
                 sp.GetRequiredService<BridgedSessionMetadataStore>(),
                 claudeOpts);
+
+            // Sessions running in VS Code can be stopped through the hooks (11C-7b); resolved on use to avoid a cycle.
+            claudeProvider.ExternalStopAvailable = (sessionId, running) =>
+                sp.GetRequiredService<ClaudeSessionStopper>().CanStop(sessionId, running);
+            return claudeProvider;
         });
         builder.Services.AddSingleton(sp =>
         {
@@ -215,7 +221,10 @@ public sealed class Program
                 sp.GetRequiredService<IPairPolicyStore>(),
                 sp.GetRequiredService<QuestionRequestTracker>(),
                 sp.GetRequiredService<SessionActivityStore>(),
-                sp.GetRequiredService<SessionBridgeCoordinator>());
+                sp.GetRequiredService<SessionBridgeCoordinator>(),
+                sp.GetRequiredService<ClaudeQuestionBroker>(),
+                sp.GetRequiredService<ClaudeApprovalBroker>(),
+                sp.GetRequiredService<ClaudeSessionStopper>());
             return router;
         });
 
@@ -245,12 +254,112 @@ public sealed class Program
                 sp.GetRequiredService<QrPairingService>(),
                 sp.GetRequiredService<IMessageRouter>(),
                 sas.ConfirmSasAsync,
-                onSessionAttached: streamBridge.AttachChannel,
+                onSessionAttached: channel =>
+                {
+                    streamBridge.AttachChannel(channel);
+
+                    // Claude Code questions still waiting go to the device again (Phase 11C-3, decision D11C-3).
+                    ClaudeQuestionBroker claudeQuestions = sp.GetRequiredService<ClaudeQuestionBroker>();
+                    ClaudeApprovalBroker claudeApprovals = sp.GetRequiredService<ClaudeApprovalBroker>();
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await claudeQuestions.SendAwayStateAsync(channel.PeerDeviceId).ConfigureAwait(false);
+                            await claudeQuestions.RedeliverAsync(channel.PeerDeviceId).ConfigureAwait(false);
+                            await claudeApprovals.RedeliverAsync(channel.PeerDeviceId).ConfigureAwait(false);
+                        }
+                        catch (Exception)
+                        {
+                            // Best effort: the device can still see the question in the next reconnect.
+                        }
+                    });
+                },
                 onSessionDetached: deviceId =>
                 {
                     streamBridge.DetachChannel(deviceId);
                     _ = sessionBridge.DetachPeerAsync(deviceId);
                 });
+        });
+
+        // Self-hosted Relay link (remote access plan 10B): "Connect to server" in the dashboard saves it in relay.json.
+        builder.Services.AddSingleton(sp => new RelayConfigStore(sp.GetRequiredService<CompanionOptions>().DataDir));
+
+        // Claude Code hooks (Phase 11C): per-install secret, settings-file installer and the loopback hook endpoints.
+        builder.Services.AddSingleton(sp => new ClaudeHookSecretStore(sp.GetRequiredService<CompanionOptions>().DataDir));
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            return new ClaudeHookInstaller(
+                string.IsNullOrWhiteSpace(opts.ClaudeSettingsPath) ? ClaudeHookInstaller.DefaultSettingsPath : opts.ClaudeSettingsPath,
+                opts.UiPort,
+                sp.GetRequiredService<ClaudeHookSecretStore>(),
+                () => sp.GetRequiredService<ClaudeForwardingSwitch>().HookTimeoutSeconds);
+        });
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            return new CodexHookInstaller(
+                string.IsNullOrWhiteSpace(opts.CodexHooksPath) ? CodexHookInstaller.DefaultHooksPath : opts.CodexHooksPath,
+                opts.DataDir,
+                opts.UiPort,
+                sp.GetRequiredService<ClaudeHookSecretStore>());
+        });
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionOptions opts = sp.GetRequiredService<CompanionOptions>();
+            return new ClaudeForwardingSwitch(opts.DataDir, opts.ClaudeDefaultWaitMinutes);
+        });
+        builder.Services.AddSingleton<IClaudeDesktopAlert>(sp => OperatingSystem.IsWindows() && !sp.GetRequiredService<IHostEnvironment>().IsEnvironment("Testing")
+            ? new WindowsToastAlert(sp.GetRequiredService<CompanionOptions>().UiPort)
+            : new NoDesktopAlert());
+        builder.Services.AddSingleton<IClaudeQuestionNotifier>(sp => new PeerStreamQuestionNotifier(sp.GetRequiredService<PeerStreamBridge>()));
+        // The broker waits the user's chosen time; Claude Code's hook timeout is set a minute longer (ClaudeForwardingSwitch).
+        builder.Services.AddSingleton(sp => new ClaudeQuestionBroker(
+            sp.GetRequiredService<QuestionRequestTracker>(),
+            sp.GetRequiredService<ProjectRegistry>(),
+            sp.GetRequiredService<IPairStore>(),
+            sp.GetRequiredService<IPairPolicyStore>(),
+            sp.GetRequiredService<IClaudeQuestionNotifier>(),
+            sp.GetRequiredService<ClaudeForwardingSwitch>(),
+            maxWait: null,
+            desktopAlert: sp.GetRequiredService<IClaudeDesktopAlert>()));
+        builder.Services.AddSingleton(sp => new ClaudeApprovalBroker(
+            sp.GetRequiredService<ProjectRegistry>(),
+            sp.GetRequiredService<IPairStore>(),
+            sp.GetRequiredService<IPairPolicyStore>(),
+            sp.GetRequiredService<IClaudeQuestionNotifier>(),
+            sp.GetRequiredService<ClaudeForwardingSwitch>(),
+            sp.GetRequiredService<IAuditLog>(),
+            desktopAlert: sp.GetRequiredService<IClaudeDesktopAlert>()));
+        builder.Services.AddSingleton(sp => new ClaudeSessionStopper(
+            sp.GetRequiredService<ClaudeQuestionBroker>(),
+            sp.GetRequiredService<ClaudeApprovalBroker>(),
+            () => sp.GetRequiredService<ClaudeHookInstaller>().GetStatus().State == ClaudeHookState.Installed,
+            sp.GetRequiredService<IClaudeQuestionNotifier>()));
+        builder.Services.AddSingleton(sp => new ClaudeHookGateway(
+            sp.GetRequiredService<ClaudeHookSecretStore>(),
+            sp.GetRequiredService<ClaudeQuestionBroker>(),
+            approvals: sp.GetRequiredService<ClaudeApprovalBroker>(),
+            stopper: sp.GetRequiredService<ClaudeSessionStopper>()));
+        builder.Services.AddSingleton(sp =>
+        {
+            CompanionSessionHost host = sp.GetRequiredService<CompanionSessionHost>();
+            var hub = new CompanionRelayHub(
+                sp.GetRequiredService<DeviceIdentity>(),
+                host,
+                sp.GetRequiredService<RelayConfigStore>(),
+                legacyRelayUrl: sp.GetRequiredService<CompanionOptions>().RelayUrl);
+
+            // A phone that paired through the Relay can only reach this PC again once the Relay holds the dual-signed grant.
+            host.PairingCompleted = async (completion, mode, ct) =>
+            {
+                if (mode == NoiseMode.Relay)
+                {
+                    await hub.TryCreateGrantAsync(completion, ct).ConfigureAwait(false);
+                }
+            };
+            return hub;
         });
 
         builder.Services.AddSingleton<CompanionConnectivityService>();
@@ -262,21 +371,26 @@ public sealed class Program
             new Microsoft.Extensions.FileProviders.ManifestEmbeddedFileProvider(typeof(Program).Assembly, "wwwroot");
 
         WebApplication app = builder.Build();
-        app.UseDefaultFiles();
-        app.UseStaticFiles();
 
-        // Loopback-only guard for management APIs (never exposed on LAN or WAN).
+        // Guard for the dashboard and management APIs, ahead of everything else (static files included): loopback
+        // peers only, a loopback Host header (against DNS rebinding), and same-origin state-changing requests
+        // (against cross-site POSTs). Never exposed on LAN or WAN.
         app.Use(async (ctx, next) =>
         {
-            IPAddress? remote = ctx.Connection.RemoteIpAddress;
-            if (remote is not null && !IPAddress.IsLoopback(remote))
+            LocalApiRefusal refusal = LocalApiGuard.Evaluate(ctx);
+            if (refusal != LocalApiRefusal.None)
             {
-                ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                ctx.Response.StatusCode = refusal == LocalApiRefusal.ForeignHost
+                    ? StatusCodes.Status421MisdirectedRequest
+                    : StatusCodes.Status403Forbidden;
                 return;
             }
 
             await next().ConfigureAwait(false);
         });
+
+        app.UseDefaultFiles();
+        app.UseStaticFiles();
 
         app.MapGet("/api/diagnostics", async (
             DeviceIdentity id,
@@ -297,7 +411,7 @@ public sealed class Program
                 pairedCount = pairList.Count(p => !p.RevokedAt.HasValue),
                 listeningEndpoints = conn.AdvertisedEndpoints,
                 activeDeviceIds = conn.ActiveDeviceIds,
-                relayState = conn.RelayState.ToString(),
+                relayState = conn.RelayStatus.State.ToString(),
                 relayConfigured = !string.IsNullOrWhiteSpace(conn.ConfiguredRelayUrl),
                 mdnsActive = conn.IsMdnsAdvertising,
                 hasUsableLan = net?.HasUsableLan ?? false,
@@ -361,7 +475,7 @@ public sealed class Program
                 activeConnections = conn.ActiveDeviceIds.Count,
                 mdnsActive = conn.IsMdnsAdvertising,
                 relayConfigured = !string.IsNullOrWhiteSpace(conn.ConfiguredRelayUrl),
-                relayState = conn.RelayState.ToString(),
+                relayState = conn.RelayStatus.State.ToString(),
                 hasUsableLan = net?.HasUsableLan ?? false,
                 hasUsablePrivateNetwork = net?.HasUsablePrivateNetwork ?? false,
                 hints = net?.Hints.Select(h => new { h.Code, h.Title, h.Message }),
@@ -614,6 +728,7 @@ public sealed class Program
             LocalQuestionAnswerRequest req,
             QuestionRequestTracker questionTracker,
             AgentAdapterRegistry reg,
+            ClaudeQuestionBroker claudeQuestions,
             CancellationToken ct) =>
         {
             AgentQuestion? existing = questionTracker.Get(questionId);
@@ -637,6 +752,12 @@ public sealed class Program
                     ? StatusCodes.Status409Conflict
                     : StatusCodes.Status400BadRequest;
                 return Results.Json(new { status = res.Status.ToString(), error = res.ErrorMessage, question = res.Question }, statusCode: code);
+            }
+
+            if (claudeQuestions.Owns(questionId) || existing.QuestionId.StartsWith(ClaudeQuestionMapper.SetIdPrefix, StringComparison.Ordinal))
+            {
+                // A Claude Code hook question: the broker hands the answer to the waiting hook call.
+                return Results.Ok(new { status = "answered", delivered = true, question = res.Question, formattedAnswer = res.FormattedAnswerText });
             }
 
             IAgentAdapter? adapter = reg.ResolveAdapterForSession(existing.SessionId);
@@ -772,7 +893,12 @@ public sealed class Program
                 ? Results.Ok(new { projectId, removed = true })
                 : Results.NotFound());
 
-        app.MapPost("/api/pairing/start", (QrPairingService pairing, CompanionConnectivityService conn, PendingSasCoordinator sas) =>
+        app.MapPost("/api/pairing/start", async (
+            QrPairingService pairing,
+            CompanionConnectivityService conn,
+            CompanionRelayHub relayHub,
+            PendingSasCoordinator sas,
+            CancellationToken ct) =>
         {
             try
             {
@@ -792,21 +918,110 @@ public sealed class Program
                 IReadOnlyList<string> endpoints = conn.AdvertisedEndpoints.Count > 0
                     ? conn.AdvertisedEndpoints
                     : ["127.0.0.1:47321"];
+
+                // With a connected server, the QR also lets the phone pair from any network: it carries the Relay, a
+                // single-use rendezvous valid as long as the QR, the server's pin, and a one-time invite for the phone.
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                RelayPairingTicket? ticket = await relayHub.PreparePairingAsync(now + PairingUri.MaxLifetime, ct).ConfigureAwait(false);
+                TimeSpan ttl = ticket is null ? PairingUri.MaxLifetime : PairingUri.MaxLifetime - (DateTimeOffset.UtcNow - now);
                 ActivePairingSession session = pairing.BeginSession(
                     lanEndpoints: endpoints,
-                    relayUrl: conn.ConfiguredRelayUrl);
+                    relayUrl: ticket?.RelayUrl,
+                    rendezvousId: ticket?.RendezvousId,
+                    ttl: ttl > TimeSpan.Zero ? ttl : PairingUri.MaxLifetime,
+                    relaySpkiPin: ticket?.SpkiPin,
+                    relayInvite: ticket?.PhoneInvite);
+                // A server with a publicly trusted certificate also hosts the browser app: the QR becomes an https link
+                // that an iPhone's (or any phone's) camera opens there. The FreeRein app reads both forms.
+                bool webLink = ticket is { SpkiPin: null };
                 return Results.Ok(new
                 {
                     session.SessionId,
                     session.ExpiresAt,
-                    qrUri = session.QrUri,
+                    qrUri = webLink ? PairingUri.ToWebLink(session.QrUri, ticket!.RelayUrl) : session.QrUri,
                     endpoints,
+                    viaServer = ticket is not null,
+                    opensInBrowser = webLink,
                 });
             }
             catch (InvalidOperationException ex)
             {
                 return Results.Conflict(new { error = ex.Message });
             }
+        });
+
+        ClaudeHookGateway.Map(app);
+        app.MapGet("/api/hooks/claude", (ClaudeHookInstaller installer, ClaudeHookGateway gateway) =>
+            Results.Ok(ToHookDto(installer.GetStatus(), gateway.LastCallPerEvent)));
+        app.MapPost("/api/hooks/claude/install", (ClaudeHookInstaller installer, ClaudeHookGateway gateway) =>
+            ToHookChangeResult(installer.Install(), gateway.LastCallPerEvent));
+        // Away switch, wait and PC notification (11C-3, decisions D11C-3/D11C-4); remembered in the data folder.
+        app.MapGet("/api/hooks/claude/away", (ClaudeForwardingSwitch away) => Results.Ok(ToForwardingDto(away)));
+        app.MapPost("/api/hooks/claude/away", (ForwardingRequest req, ClaudeForwardingSwitch away) =>
+        {
+            if (req.Away is { } a)
+            {
+                away.Set(a);
+            }
+
+            if (req.WaitMinutes is { } w)
+            {
+                away.SetWaitMinutes(w);
+            }
+
+            if (req.PcNotifications is { } n)
+            {
+                away.SetPcNotifications(n);
+            }
+
+            return Results.Ok(ToForwardingDto(away));
+        });
+
+        // Questions waiting in a hook, for the dashboard's "Claude is waiting" panel; answers use /api/questions/{id}/answer.
+        app.MapGet("/api/hooks/claude/questions", (ClaudeQuestionBroker broker) => Results.Ok(broker.ListOpen()));
+        app.MapPost("/api/hooks/claude/questions/{setId}/release", (string setId, ClaudeQuestionBroker broker) =>
+            broker.Release(setId) ? Results.Ok(new { released = true }) : Results.NotFound(new { error = "This question is no longer waiting." }));
+
+        // Tool approvals waiting in a hook (11C-4). A decision here is the user's own at this PC; it is audited by the broker.
+        app.MapGet("/api/hooks/claude/approvals", (ClaudeApprovalBroker broker) => Results.Ok(broker.ListOpen()));
+        app.MapPost("/api/hooks/claude/approvals/{requestId}/decision", (string requestId, ApprovalDecisionRequest req, ClaudeApprovalBroker broker) =>
+        {
+            if (req.Decision is not ("allow" or "deny"))
+            {
+                return Results.BadRequest(new { error = "Decision must be allow or deny." });
+            }
+
+            return broker.Decide(requestId, req.Decision, ClaudeApprovalBroker.LocalPeer)
+                ? Results.Ok(new { decided = req.Decision })
+                : Results.NotFound(new { error = "This approval is no longer waiting." });
+        });
+        app.MapPost("/api/hooks/claude/approvals/{requestId}/release", (string requestId, ClaudeApprovalBroker broker) =>
+            broker.Release(requestId) ? Results.Ok(new { released = true }) : Results.NotFound(new { error = "This approval is no longer waiting." }));
+        app.MapPost("/api/hooks/claude/uninstall", (ClaudeHookInstaller installer, ClaudeHookGateway gateway) =>
+            ToHookChangeResult(installer.Uninstall(), gateway.LastCallPerEvent));
+
+        // Codex approvals (11C-6): one PermissionRequest hook in ~/.codex/hooks.json that runs FreeRein's forwarder.
+        app.MapGet("/api/hooks/codex", (CodexHookInstaller installer, ClaudeHookGateway gateway) =>
+            Results.Ok(ToCodexHookDto(installer.GetStatus(), gateway.LastCodexCall)));
+        app.MapPost("/api/hooks/codex/install", (CodexHookInstaller installer, ClaudeHookGateway gateway) =>
+            ToCodexHookChangeResult(installer.Install(), gateway.LastCodexCall));
+        app.MapPost("/api/hooks/codex/uninstall", (CodexHookInstaller installer, ClaudeHookGateway gateway) =>
+            ToCodexHookChangeResult(installer.Uninstall(), gateway.LastCodexCall));
+
+        app.MapGet("/api/relay", (CompanionRelayHub relayHub) => Results.Ok(ToRelayDto(relayHub.Status)));
+
+        app.MapPost("/api/relay/connect", async (RelayConnectRequest req, CompanionRelayHub relayHub, CancellationToken ct) =>
+        {
+            RelayProblem? connectProblem = await relayHub.ConnectWithLinkAsync(req.Link ?? string.Empty, ct).ConfigureAwait(false);
+            return connectProblem is null
+                ? Results.Ok(ToRelayDto(relayHub.Status))
+                : Results.BadRequest(new { error = connectProblem.Message, hint = connectProblem.Hint, code = connectProblem.Code });
+        });
+
+        app.MapPost("/api/relay/forget", async (CompanionRelayHub relayHub, CancellationToken ct) =>
+        {
+            await relayHub.ForgetAsync(ct).ConfigureAwait(false);
+            return Results.Ok(ToRelayDto(relayHub.Status));
         });
 
         app.MapGet("/api/pairing/status", (QrPairingService pairing, PendingSasCoordinator sas) =>
@@ -838,6 +1053,54 @@ public sealed class Program
         await app.RunAsync().ConfigureAwait(false);
     }
 
+    private static object ToHookDto(ClaudeHookStatus status, IReadOnlyList<ClaudeHookCall> calls) => new
+    {
+        state = status.State switch
+        {
+            ClaudeHookState.Installed => "installed",
+            ClaudeHookState.Outdated => "outdated",
+            ClaudeHookState.Unreadable => "unreadable",
+            _ => "notInstalled",
+        },
+        settingsPath = status.SettingsPath,
+        error = status.Error,
+        lastCall = calls.Count == 0 ? null : new { calls[0].Event, calls[0].ToolName, calls[0].AtUtc },
+        recentCalls = calls.Select(c => new { c.Event, c.ToolName, c.AtUtc }),
+    };
+
+    private static object ToCodexHookDto(ClaudeHookStatus status, ClaudeHookCall? last) => new
+    {
+        state = status.State switch
+        {
+            ClaudeHookState.Installed => "installed",
+            ClaudeHookState.Outdated => "outdated",
+            ClaudeHookState.Unreadable => "unreadable",
+            _ => "notInstalled",
+        },
+        hooksPath = status.SettingsPath,
+        error = status.Error,
+        lastCall = last is null ? null : new { last.Event, last.ToolName, last.AtUtc },
+    };
+
+    private static IResult ToCodexHookChangeResult(ClaudeHookChangeResult result, ClaudeHookCall? last) =>
+        result.Ok
+            ? Results.Ok(new { status = ToCodexHookDto(result.Status, last), backupPath = result.BackupPath })
+            : Results.Conflict(new { error = result.Error, status = ToCodexHookDto(result.Status, last) });
+
+    private static object ToForwardingDto(ClaudeForwardingSwitch away) => new
+    {
+        away = away.IsAway,
+        waitMinutes = away.WaitMinutes,
+        minWaitMinutes = ClaudeForwardingSwitch.MinWaitMinutes,
+        maxWaitMinutes = ClaudeForwardingSwitch.MaxWaitMinutes,
+        pcNotifications = away.PcNotifications,
+    };
+
+    private static IResult ToHookChangeResult(ClaudeHookChangeResult result, IReadOnlyList<ClaudeHookCall> calls) =>
+        result.Ok
+            ? Results.Ok(new { status = ToHookDto(result.Status, calls), backupPath = result.BackupPath })
+            : Results.Conflict(new { error = result.Error, status = ToHookDto(result.Status, calls) });
+
     private static CompanionOptions LoadOptions(IConfiguration configuration, IHostEnvironment env)
     {
         var opts = new CompanionOptions();
@@ -851,6 +1114,12 @@ public sealed class Program
         return opts;
     }
 
+    /// <summary>Request payload for a dashboard decision on a waiting tool approval.</summary>
+    public sealed record ApprovalDecisionRequest(string? Decision);
+
+    /// <summary>Request payload for the Away switch, the wait and the PC notification; omitted fields stay as they are.</summary>
+    public sealed record ForwardingRequest(bool? Away, int? WaitMinutes, bool? PcNotifications);
+
     /// <summary>Request payload for updating a device's <see cref="PairPolicy"/>.</summary>
     public sealed record PairPolicyUpdateRequest(
         string[]? AllowedProjects,
@@ -862,6 +1131,19 @@ public sealed class Program
 
     /// <summary>Request payload for approving or rejecting a live pairing SAS code.</summary>
     public sealed record SasDecisionRequest(bool Approved);
+
+    /// <summary>Request payload for "Connect to server": the <c>freerein+server://</c> link printed by the server installer.</summary>
+    public sealed record RelayConnectRequest(string? Link);
+
+    private static object ToRelayDto(RelayLinkStatus status) => new
+    {
+        state = status.State.ToString(),
+        relayUrl = status.RelayUrl,
+        pinned = status.Pinned,
+        connectedSince = status.ConnectedSince,
+        activePhones = status.ActivePeers,
+        problem = status.Problem is null ? null : new { code = status.Problem.Code, message = status.Problem.Message, hint = status.Problem.Hint },
+    };
 
     /// <summary>Request payload for registering a local PC project directory.</summary>
     public sealed record ProjectUpsertRequest(string WorkingDirectory, string? DisplayName = null);

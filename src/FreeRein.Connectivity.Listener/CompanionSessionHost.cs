@@ -63,6 +63,13 @@ public sealed class CompanionSessionHost : IAsyncDisposable
         this.onSessionDetached = onSessionDetached;
     }
 
+    /// <summary>
+    /// Called after a QR pairing completes and before the session starts, with the Noise mode it ran in. The Companion
+    /// uses it to create the dual-signed Relay pair grant for a pairing that came through the Relay (remote access plan 10B).
+    /// Exceptions are swallowed: the local pairing has already succeeded.
+    /// </summary>
+    public Func<PairingCompletion, NoiseMode, CancellationToken, ValueTask>? PairingCompleted { get; set; }
+
     /// <summary>The device IDs that currently have an active authenticated session.</summary>
     public IReadOnlyCollection<string> ActiveDeviceIds => (IReadOnlyCollection<string>)activeSessions.Keys;
 
@@ -114,6 +121,7 @@ public sealed class CompanionSessionHost : IAsyncDisposable
             return;
         }
 
+        NoiseMode connectionMode = context.Mode ?? mode;
         NoiseSecureChannel? channel = null;
         try
         {
@@ -126,7 +134,7 @@ public sealed class CompanionSessionHost : IAsyncDisposable
             // Both Noise_KK and Noise_XXpsk3 message 1 are 48 bytes (32B ephemeral + 16B Poly1305 tag, because psk-mode
             // XXpsk3 mixes e into ck). They are cryptographically domain-separated by their Noise protocol names.
             IReadOnlyList<PairedDeviceRecord> peers = await pairStore.ListAsync(cancellationToken).ConfigureAwait(false);
-            (PairedDeviceRecord? matchedPeer, bool matchedRevoked) = MatchKkInitiator(firstFrame.Body.Span, peers);
+            (PairedDeviceRecord? matchedPeer, bool matchedRevoked) = MatchKkInitiator(firstFrame.Body.Span, peers, connectionMode);
 
             if (matchedPeer is not null)
             {
@@ -136,17 +144,29 @@ public sealed class CompanionSessionHost : IAsyncDisposable
                     return;
                 }
 
-                channel = await AcceptKkReconnectAsync(context, firstFrame, matchedPeer, cancellationToken).ConfigureAwait(false);
+                channel = await AcceptKkReconnectAsync(context, firstFrame, matchedPeer, connectionMode, cancellationToken).ConfigureAwait(false);
             }
-            else if (CanDecryptXXpsk3Message1(firstFrame.Body.Span))
+            else if (CanDecryptXXpsk3Message1(firstFrame.Body.Span, connectionMode))
             {
                 PairingCompletion completion = await pairingService.AcceptPairingAsync(
                     context.Connection,
                     firstFrame,
                     confirmSasAsync,
                     onNoiseHandshakeAuthenticated: context.CompleteHandshake,
-                    cancellationToken).ConfigureAwait(false);
+                    modeOverride: connectionMode,
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
                 channel = completion.Channel;
+                if (PairingCompleted is { } onPaired)
+                {
+                    try
+                    {
+                        await onPaired(completion, connectionMode, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        // The pairing itself succeeded locally; a failed follow-up (e.g. Relay grant) must not kill it.
+                    }
+                }
             }
             else
             {
@@ -200,6 +220,7 @@ public sealed class CompanionSessionHost : IAsyncDisposable
         ListenerConnectionContext context,
         Frame firstFrame,
         PairedDeviceRecord matched,
+        NoiseMode connectionMode,
         CancellationToken cancellationToken)
     {
         var remotePeer = new PeerKeyInfo(matched.StaticPublicKey, matched.SigningPublicKey);
@@ -210,7 +231,7 @@ public sealed class CompanionSessionHost : IAsyncDisposable
                 Pattern = NoisePattern.KK,
                 Initiator = false,
                 LocalRole = PeerRole.Pc,
-                Mode = mode,
+                Mode = connectionMode,
                 LocalStatic = localIdentity.StaticKeyPair,
                 RemotePeer = remotePeer,
                 InitialHandshakeFrame = firstFrame,
@@ -237,9 +258,10 @@ public sealed class CompanionSessionHost : IAsyncDisposable
 
     private (PairedDeviceRecord? Peer, bool IsRevoked) MatchKkInitiator(
         ReadOnlySpan<byte> msg1Bytes,
-        IReadOnlyList<PairedDeviceRecord> peers)
+        IReadOnlyList<PairedDeviceRecord> peers,
+        NoiseMode connectionMode)
     {
-        byte[] prologue = FreeReinNoise.Prologue(mode);
+        byte[] prologue = FreeReinNoise.Prologue(connectionMode);
 
         // First check active (non-revoked) paired peers.
         foreach (PairedDeviceRecord peer in peers)
@@ -273,7 +295,7 @@ public sealed class CompanionSessionHost : IAsyncDisposable
         return (null, false);
     }
 
-    private bool CanDecryptXXpsk3Message1(ReadOnlySpan<byte> msg1Bytes)
+    private bool CanDecryptXXpsk3Message1(ReadOnlySpan<byte> msg1Bytes, NoiseMode connectionMode)
     {
         try
         {
@@ -281,7 +303,7 @@ public sealed class CompanionSessionHost : IAsyncDisposable
             {
                 Pattern = NoisePattern.XXpsk3,
                 Initiator = false,
-                Prologue = FreeReinNoise.Prologue(mode),
+                Prologue = FreeReinNoise.Prologue(connectionMode),
                 LocalStatic = localIdentity.StaticKeyPair,
                 Psk = ProbeDummyPsk,
             });

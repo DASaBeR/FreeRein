@@ -353,3 +353,20 @@ describe('Human-friendly Connectivity UX & Actionable Notifications', () => {
   });
 });
 
+
+describe('QuestionTabsStore across sessions (11C-5)', () => {
+  it('reports sessions with pending questions and whether any wait outside the open session', () => {
+    const store = new QuestionTabsStore();
+    store.upsertQuestion(makeDbQuestion({questionId: 'cq-1:q0', sessionId: 'claude-vscode'}));
+    store.upsertQuestion(makeDbQuestion({questionId: 'q-local', sessionId: 'sess-1', status: 'answered'}));
+
+    expect([...store.pendingSessionIds()]).toEqual(['claude-vscode']);
+    expect(store.hasPendingOutside('sess-1')).toBe(true);
+    expect(store.hasPendingOutside('claude-vscode')).toBe(false);
+    expect(store.hasPendingOutside(null)).toBe(true);
+
+    store.applyRemoteState('cq-1:q0', 'cancelled', 'Moved to VS Code.');
+    expect(store.pendingSessionIds().size).toBe(0);
+    expect(store.hasPendingOutside('sess-1')).toBe(false);
+  });
+});

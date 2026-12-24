@@ -6,6 +6,7 @@ using FreeRein.Relay.Cli;
 using FreeRein.Relay.Metrics;
 using FreeRein.Relay.Routing;
 using FreeRein.Relay.Storage;
+using FreeRein.Relay.Web;
 using Microsoft.AspNetCore.HttpOverrides;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
@@ -32,7 +33,8 @@ if (RelayAdminCli.IsAdminCommand(args))
         cliRegistry,
         Console.Out,
         Console.Error,
-        cliOptions.Admin.Bind).ConfigureAwait(false);
+        cliOptions.Admin.Bind,
+        defaultPublicUrl: cliOptions.PublicUrl).ConfigureAwait(false);
     Environment.ExitCode = exitCode;
     return;
 }
@@ -129,6 +131,9 @@ app.Lifetime.ApplicationStopping.Register(() =>
 app.UseForwardedHeaders();
 app.UseRateLimiter();
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
+
+// Browser app (remote access plan 11): served from the same origin as /ws so its CSP can allow only this Relay.
+app.MapRelayWebApp(RelayWebApp.ResolveWebRoot(runtimeOptions));
 
 app.Map("/ws", async (HttpContext ctx, IRelayConnectionRouter router) =>
 {

@@ -28,7 +28,10 @@ public sealed class CompanionOptions
     /// <summary>Whether to advertise via Windows DNS-SD (<c>_freerein._tcp</c>) on Mode A LAN.</summary>
     public bool EnableMdns { get; set; } = true;
 
-    /// <summary>Optional Mode C Relay WebSocket URL (for example <c>wss://relay.example/ws</c>).</summary>
+    /// <summary>
+    /// Legacy Mode C Relay WebSocket URL (for example <c>wss://relay.example/ws</c>), used only when no server was connected
+    /// from the dashboard ("Connect to server" saves the Relay in <c>relay.json</c>, remote access plan 10B).
+    /// </summary>
     public string? RelayUrl { get; set; }
 
     /// <summary>Optional path override for the Google Antigravity CLI (<c>agy.exe</c>).</summary>
@@ -42,6 +45,24 @@ public sealed class CompanionOptions
 
     /// <summary>Optional path override for the Claude Code projects directory (<c>~/.claude/projects</c>).</summary>
     public string? ClaudeProjectsDirectory { get; set; }
+
+    /// <summary>
+    /// Claude Code settings file that "Connect Claude Code" adds FreeRein's hooks to (Phase 11C, decision D11C-5).
+    /// Default: <c>~/.claude/settings.json</c>.
+    /// </summary>
+    public string? ClaudeSettingsPath { get; set; }
+
+    /// <summary>
+    /// Codex hooks file that "Connect Codex" adds FreeRein's approval hook to (Phase 11C-6).
+    /// Default: <c>$CODEX_HOME/hooks.json</c>, else <c>~/.codex/hooks.json</c>.
+    /// </summary>
+    public string? CodexHooksPath { get; set; }
+
+    /// <summary>
+    /// How long Claude Code waits for an answer from the user's devices, in minutes, until the user picks a wait in the
+    /// dashboard (5–180). Default 60 (decision D11C-3).
+    /// </summary>
+    public int ClaudeDefaultWaitMinutes { get; set; } = 60;
 
     /// <summary>Optional path override for the OpenAI Codex CLI binary.</summary>
     public string? CodexExecutable { get; set; }
@@ -63,10 +84,10 @@ public sealed class CompanionConnectivityService : IHostedService, IAsyncDisposa
     private readonly IPairPolicyStore policyStore;
     private readonly NetworkDiagnostics? networkDiagnostics;
     private readonly IHostEnvironment environment;
+    private readonly CompanionRelayHub relayHub;
 
     private KestrelWebSocketListener? listener;
     private WindowsDnsSdAdvertiser? mdnsAdvertiser;
-    private RelayClient? relayClient;
     private IReadOnlyList<IPEndPoint> boundEndpoints = [];
     private bool disposed;
 
@@ -76,15 +97,18 @@ public sealed class CompanionConnectivityService : IHostedService, IAsyncDisposa
         DeviceIdentity identity,
         CompanionSessionHost sessionHost,
         IPairPolicyStore policyStore,
-        IHostEnvironment environment)
+        IHostEnvironment environment,
+        CompanionRelayHub relayHub)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(sessionHost);
         ArgumentNullException.ThrowIfNull(policyStore);
         ArgumentNullException.ThrowIfNull(environment);
+        ArgumentNullException.ThrowIfNull(relayHub);
 
         this.options = options;
+        this.relayHub = relayHub;
         this.identity = identity;
         this.sessionHost = sessionHost;
         this.policyStore = policyStore;
@@ -105,11 +129,11 @@ public sealed class CompanionConnectivityService : IHostedService, IAsyncDisposa
     /// <summary>Device IDs that currently have an active authenticated Noise session.</summary>
     public IReadOnlyCollection<string> ActiveDeviceIds => sessionHost.ActiveDeviceIds;
 
-    /// <summary>Current Mode C Relay client state.</summary>
-    public RelayClientState RelayState => relayClient?.State ?? RelayClientState.Disconnected;
+    /// <summary>Current Mode C Relay link status.</summary>
+    public RelayLinkStatus RelayStatus => relayHub.Status;
 
     /// <summary>Configured Mode C Relay URL, if any.</summary>
-    public string? ConfiguredRelayUrl => options.RelayUrl;
+    public string? ConfiguredRelayUrl => relayHub.Status.RelayUrl;
 
     /// <inheritdoc />
     public async Task StartAsync(CancellationToken cancellationToken)
@@ -126,6 +150,7 @@ public sealed class CompanionConnectivityService : IHostedService, IAsyncDisposa
 
         await listener.StartAsync(cancellationToken).ConfigureAwait(false);
         boundEndpoints = listener.ListeningEndpoints;
+        await relayHub.StartAsync(cancellationToken).ConfigureAwait(false);
 
         if (options.EnableMdns &&
             !environment.IsEnvironment("Testing") &&
@@ -177,11 +202,7 @@ public sealed class CompanionConnectivityService : IHostedService, IAsyncDisposa
             mdnsAdvertiser = null;
         }
 
-        if (relayClient is not null)
-        {
-            await relayClient.DisposeAsync().ConfigureAwait(false);
-            relayClient = null;
-        }
+        await relayHub.StopAsync(cancellationToken).ConfigureAwait(false);
 
         if (listener is not null)
         {
@@ -203,17 +224,7 @@ public sealed class CompanionConnectivityService : IHostedService, IAsyncDisposa
         bool revoked = await sessionHost.RevokeDeviceAsync(deviceId, cancellationToken).ConfigureAwait(false);
         await policyStore.RemovePolicyAsync(deviceId, cancellationToken).ConfigureAwait(false);
 
-        if (relayClient is { State: RelayClientState.Authenticated })
-        {
-            try
-            {
-                await relayClient.RevokeGrantAsync(deviceId, cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                // Local revocation already took effect; Relay grant revocation is best-effort if Relay is unreachable.
-            }
-        }
+        await relayHub.TryRevokeGrantAsync(deviceId, cancellationToken).ConfigureAwait(false);
 
         return revoked;
     }

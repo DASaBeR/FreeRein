@@ -1,6 +1,6 @@
-# Self-Hosted Relay: Deployment Guide (Planned)
+# Self-Hosted Relay: Deployment Guide
 
-**Status:** Planned, **not yet implemented**. The Dockerfile, Compose file, CLI, and endpoints below are the design target for Phase 4. Commands will not work until that phase ships, and this guide will be revised against the real implementation.
+**Status:** Implemented (Phase 4; one-command install added in 10A, 2026-12-17). Sections 5 onward are the original Phase 4 design notes; where they differ from [deploy/relay/](../../deploy/relay/), the files there win.
 
 **Existing:** none (empty repository).
 
@@ -46,16 +46,17 @@ flowchart LR
 - A DNS name pointing to the host (for automatic TLS). A self-signed certificate with pinning is possible but not recommended.
 - 1 vCPU and 512 MB RAM are expected to be enough for small deployments. **This is an estimate, not a measured capacity.** See the load test results in the roadmap once they are produced.
 
-## 4. Quick start (planned)
+## 4. Quick start
+
+**Implemented 2026-12-17 (remote access plan 10A).** One command on the server:
 
 ```bash
-git clone <your FreeRein checkout> && cd FreeRein/deploy/relay
-cp .env.example .env          # set FREEREIN_RELAY__PUBLICURL and RELAY_DOMAIN
-docker compose up -d
-docker compose exec relay freerein-relay tenant create --name home
-docker compose exec relay freerein-relay invite create --tenant home --ttl 24h
-# → prints a one-time invite. Paste it into FreeRein on your PC and phone (or scan its QR).
+curl -fsSL https://github.com/DASaBeR/FreeRein/releases/latest/download/install.sh | sudo sh
 ```
+
+It installs Docker if missing (after asking), pins the Relay image by digest from the release's `relay-image.txt`, configures HTTPS in **domain mode** (Let's Encrypt; ports 80+443) or **IP mode** (self-signed P-256 certificate whose SPKI pin travels in the enrollment link; any port), waits for health, and runs the Relay CLI `setup` command. `setup` creates the `default` tenant if needed and prints a single-use, 30-minute `freerein+server://` enrollment link with a terminal QR. Full options, the domain/IP comparison and day-to-day commands (`--new-code`, `--update`, `--uninstall`) are in [deploy/relay/README.md](../../deploy/relay/README.md).
+
+Rotate the code at any time with `sudo sh /opt/freerein-relay/install.sh --new-code`; unused codes expire on their own. The IP-mode certificate is kept across re-runs so enrolled devices keep a valid pin; it is regenerated only when the IP changes.
 
 ## 5. Planned files
 

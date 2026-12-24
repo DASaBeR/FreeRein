@@ -161,7 +161,13 @@ FreeRein never lets the phone browse your disk. You decide which folders are all
 
 ### Optional: use it away from home (Mode C Relay)
 
-On the same Wi-Fi the phone talks straight to the PC. To reach your PC from mobile data, host the small **Relay** container on any server you control (it only ever sees encrypted data). Follow [deploy/relay/README.md](deploy/relay/README.md), then start the Companion with the environment variable `FREEREIN_COMPANION__RelayUrl=wss://your-relay.example/ws` and pair again. Already using **Tailscale** or **WireGuard**? Phone and PC can connect across that tunnel with no Relay.
+On the same Wi-Fi the phone talks straight to the PC. To reach your PC from mobile data, host the small **Relay** on any Linux server you control (it only ever sees encrypted data). One command installs it:
+
+```bash
+curl -fsSL https://github.com/DASaBeR/FreeRein/releases/latest/download/install.sh | sudo sh
+```
+
+It prints a one-time enrollment link for your PC (details: [deploy/relay/README.md](deploy/relay/README.md)). In the Companion dashboard open **Devices & Pairing → Connect to Server** and paste it. From then on every pairing QR also works from mobile data or another Wi-Fi: the phone joins your server using a one-time code inside the QR, and you still compare the 6-digit code. The server only forwards encrypted traffic. Phones paired before connecting the server need to pair once more to be reachable through it. Already using **Tailscale** or **WireGuard**? Phone and PC can connect across that tunnel with no Relay.
 
 ### Troubleshooting
 
